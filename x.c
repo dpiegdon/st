@@ -63,6 +63,9 @@ static void ttysend(const Arg *);
 /* config.h for applying patches and the configuration. */
 #include "config.h"
 
+/* limits for data controlled by the application inside the terminal */
+#define TITLE_MAX        4096 /* bytes of a window or icon title */
+
 /* XEMBED messages */
 #define XEMBED_FOCUS_IN  4
 #define XEMBED_FOCUS_OUT 5
@@ -1652,6 +1655,29 @@ xsetenv(void)
 	setenv("WINDOWID", buf, 1);
 }
 
+/*
+ * Titles come from the application running in the terminal. Bound their
+ * length: an oversized property makes the X request fail with BadLength,
+ * which is fatal for st. Returns a copy that must be freed.
+ */
+static char *
+xtitledup(const char *p)
+{
+	size_t len = strlen(p);
+	char *t;
+
+	if (len > TITLE_MAX) {
+		len = TITLE_MAX;
+		/* do not cut an UTF-8 sequence in half */
+		while (len > 0 && ((uchar)p[len] & 0xC0) == 0x80)
+			len--;
+	}
+	t = xmalloc(len + 1);
+	memcpy(t, p, len);
+	t[len] = '\0';
+	return t;
+}
+
 void
 xseticontitle(char *p)
 {
@@ -1661,12 +1687,14 @@ xseticontitle(char *p)
 	if (p[0] == '\0')
 		p = opt_title;
 
+	p = xtitledup(p);
 	if (Xutf8TextListToTextProperty(xw.dpy, &p, 1, XUTF8StringStyle,
-	                                &prop) != Success)
-		return;
-	XSetWMIconName(xw.dpy, xw.win, &prop);
-	XSetTextProperty(xw.dpy, xw.win, &prop, xw.netwmiconname);
-	XFree(prop.value);
+	                                &prop) == Success) {
+		XSetWMIconName(xw.dpy, xw.win, &prop);
+		XSetTextProperty(xw.dpy, xw.win, &prop, xw.netwmiconname);
+		XFree(prop.value);
+	}
+	free(p);
 }
 
 void
@@ -1678,12 +1706,14 @@ xsettitle(char *p)
 	if (p[0] == '\0')
 		p = opt_title;
 
+	p = xtitledup(p);
 	if (Xutf8TextListToTextProperty(xw.dpy, &p, 1, XUTF8StringStyle,
-	                                &prop) != Success)
-		return;
-	XSetWMName(xw.dpy, xw.win, &prop);
-	XSetTextProperty(xw.dpy, xw.win, &prop, xw.netwmname);
-	XFree(prop.value);
+	                                &prop) == Success) {
+		XSetWMName(xw.dpy, xw.win, &prop);
+		XSetTextProperty(xw.dpy, xw.win, &prop, xw.netwmname);
+		XFree(prop.value);
+	}
+	free(p);
 }
 
 int
