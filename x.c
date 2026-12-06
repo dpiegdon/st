@@ -523,7 +523,8 @@ selnotify(XEvent *e)
 {
 	ulong nitems, ofs, rem;
 	int format;
-	uchar *data, *last, *repl;
+	size_t len;
+	uchar *data, *last, *repl, *dst;
 	Atom type, incratom, property = None;
 
 	incratom = XInternAtom(xw.dpy, "INCR", 0);
@@ -536,6 +537,7 @@ selnotify(XEvent *e)
 
 	if (property == None)
 		return;
+
 
 	do {
 		if (XGetWindowProperty(xw.dpy, xw.win, property, ofs,
@@ -572,6 +574,7 @@ selnotify(XEvent *e)
 			 * Deleting the property is the transfer start signal.
 			 */
 			XDeleteProperty(xw.dpy, xw.win, (int)property);
+			XFree(data);
 			continue;
 		}
 
@@ -588,9 +591,28 @@ selnotify(XEvent *e)
 			*repl++ = '\r';
 		}
 
+		/*
+		 * The selection is untrusted: drop control characters
+		 * (ESC in particular), so that pasted data can neither
+		 * terminate bracketed paste mode early with an embedded
+		 * "\033[201~" nor smuggle other control codes into the
+		 * application. TAB and line endings are kept.
+		 *
+		 * Each chunk of an incremental transfer is bracketed on its
+		 * own (as before): a bracket spanning several X events would
+		 * stay open if the selection owner never finishes.
+		 */
+		for (repl = dst = data; repl < last; repl++) {
+			if ((*repl < 0x20 && *repl != '\t' && *repl != '\r')
+					|| *repl == 0x7f)
+				continue;
+			*dst++ = *repl;
+		}
+		len = dst - data;
+
 		if (IS_SET(MODE_BRCKTPASTE) && ofs == 0)
 			ttywrite("\033[200~", 6, 0);
-		ttywrite((char *)data, nitems * format / 8, 1);
+		ttywrite((char *)data, len, 1);
 		if (IS_SET(MODE_BRCKTPASTE) && rem == 0)
 			ttywrite("\033[201~", 6, 0);
 		XFree(data);
