@@ -34,6 +34,7 @@
 #define ESC_BUF_SIZ   (128*UTF_SIZ)
 #define ESC_ARG_SIZ   16
 #define STR_BUF_SIZ   ESC_BUF_SIZ
+#define STR_BUF_MAX   (1024*1024) /* upper bound for STR sequences */
 #define STR_ARG_SIZ   ESC_ARG_SIZ
 
 /* macros */
@@ -2465,7 +2466,12 @@ tputc(Rune u)
 			 * term.esc = 0;
 			 * strhandle();
 			 */
-			if (strescseq.siz > (SIZE_MAX - UTF_SIZ) / 2)
+			/*
+			 * Do not let an unterminated (or absurdly long)
+			 * sequence grow the buffer without bound: discard
+			 * everything beyond STR_BUF_MAX.
+			 */
+			if (strescseq.siz > STR_BUF_MAX / 2)
 				return;
 			strescseq.siz *= 2;
 			strescseq.buf = xrealloc(strescseq.buf, strescseq.siz);
