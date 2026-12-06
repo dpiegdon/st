@@ -223,7 +223,7 @@ static Term term;
 static Selection sel;
 static CSIEscape csiescseq;
 static STREscape strescseq;
-static int iofd = 1;
+static int iofd = -1; /* only set by -o: terminal output must not be able to print elsewhere */
 static int cmdfd;
 static pid_t pid;
 
