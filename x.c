@@ -65,6 +65,7 @@ static void ttysend(const Arg *);
 
 /* limits for data controlled by the application inside the terminal */
 #define TITLE_MAX        4096 /* bytes of a window or icon title */
+#define RUNE_MAX         0x10FFFF
 
 /* XEMBED messages */
 #define XEMBED_FOCUS_IN  4
@@ -242,6 +243,13 @@ typedef struct {
 static Fontcache *frc = NULL;
 static int frclen = 0;
 static int frccap = 0;
+/*
+ * Runes that no font provides, one bit per rune. They must not get a font
+ * cache entry each: output with many distinct unknown runes would grow the
+ * cache, and the linear search through it, without bound.
+ */
+static uchar frcmissing[(RUNE_MAX + 1) / 8];
+#define FRC_ISMISSING(r) ((r) <= RUNE_MAX && (frcmissing[(r) / 8] & (1 << ((r) % 8))))
 static char *usedfont = NULL;
 static double usedfontsize = 0;
 static double defaultfontsize = 0;
@@ -1091,6 +1099,7 @@ xunloadfonts(void)
 	/* Free the loaded fonts in the font cache.  */
 	while (frclen > 0)
 		XftFontClose(xw.dpy, frc[--frclen].font);
+	memset(frcmissing, 0, sizeof(frcmissing));
 
 	xunloadfont(&dc.font);
 	xunloadfont(&dc.bfont);
@@ -1280,6 +1289,7 @@ xmakeglyphfontspecs(XftGlyphFontSpec *specs, const Glyph *glyphs, int len, int x
 	FT_UInt glyphidx;
 	FcResult fcres;
 	FcPattern *fcpattern, *fontpattern;
+	XftFont *fbfont;
 	FcFontSet *fcsets[] = { NULL };
 	FcCharSet *fccharset;
 	int i, f, numspecs = 0;
@@ -1325,7 +1335,7 @@ xmakeglyphfontspecs(XftGlyphFontSpec *specs, const Glyph *glyphs, int len, int x
 		}
 
 		/* Fallback on font cache, search the font cache for match. */
-		for (f = 0; f < frclen; f++) {
+		for (f = FRC_ISMISSING(rune) ? -1 : 0; f >= 0 && f < frclen; f++) {
 			glyphidx = XftCharIndex(xw.dpy, frc[f].font, rune);
 			/* Everything correct. */
 			if (glyphidx && frc[f].flags == frcflags)
@@ -1338,7 +1348,7 @@ xmakeglyphfontspecs(XftGlyphFontSpec *specs, const Glyph *glyphs, int len, int x
 		}
 
 		/* Nothing was found. Use fontconfig to find matching font. */
-		if (f >= frclen) {
+		if (f >= 0 && f >= frclen) {
 			if (!font->set)
 				font->set = FcFontSort(0, font->pattern,
 				                       1, 0, &fcres);
@@ -1366,27 +1376,50 @@ xmakeglyphfontspecs(XftGlyphFontSpec *specs, const Glyph *glyphs, int len, int x
 			fontpattern = FcFontSetMatch(0, fcsets, 1,
 					fcpattern, &fcres);
 
+			fbfont = XftFontOpenPattern(xw.dpy, fontpattern);
+			if (!fbfont)
+				die("XftFontOpenPattern failed seeking fallback font: %s\n",
+					strerror(errno));
+			glyphidx = XftCharIndex(xw.dpy, fbfont, rune);
+
+			FcPatternDestroy(fcpattern);
+			FcCharSetDestroy(fccharset);
+
+			/*
+			 * No font has this rune: remember that instead of
+			 * caching the font, and draw the missing glyph of the
+			 * main font (see below).
+			 */
+			if (!glyphidx && rune <= RUNE_MAX) {
+				XftFontClose(xw.dpy, fbfont);
+				frcmissing[rune / 8] |= 1 << (rune % 8);
+				f = -1;
+			}
+		}
+
+		if (f < 0) {
+			specs[numspecs].font = font->match;
+			specs[numspecs].glyph = 0;
+			specs[numspecs].x = (short)xp;
+			specs[numspecs].y = (short)yp;
+			xp += runewidth;
+			numspecs++;
+			continue;
+		}
+
+		if (f >= frclen) {
 			/* Allocate memory for the new cache entry. */
 			if (frclen >= frccap) {
 				frccap += 16;
 				frc = xrealloc(frc, frccap * sizeof(Fontcache));
 			}
 
-			frc[frclen].font = XftFontOpenPattern(xw.dpy,
-					fontpattern);
-			if (!frc[frclen].font)
-				die("XftFontOpenPattern failed seeking fallback font: %s\n",
-					strerror(errno));
+			frc[frclen].font = fbfont;
 			frc[frclen].flags = frcflags;
 			frc[frclen].unicodep = rune;
 
-			glyphidx = XftCharIndex(xw.dpy, frc[frclen].font, rune);
-
 			f = frclen;
 			frclen++;
-
-			FcPatternDestroy(fcpattern);
-			FcCharSetDestroy(fccharset);
 		}
 
 		specs[numspecs].font = frc[f].font;
