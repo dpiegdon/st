@@ -2614,6 +2614,14 @@ tresize(int col, int row)
 	}
 
 	/*
+	 * the selection coordinates refer to the old geometry; when
+	 * shrinking, lines they point to are freed or shortened below, so
+	 * drop the selection
+	 */
+	if (sel.ob.x != -1 && (row < term.row || col < term.col))
+		selclear();
+
+	/*
 	 * slide screen to keep cursor where we expect it -
 	 * tscrollup would work here, but we can optimize to
 	 * memmove because we're freeing the earlier lines
