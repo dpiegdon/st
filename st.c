@@ -1202,8 +1202,11 @@ csiparse(void)
 		v = strtol(p, &np, 10);
 		if (np == p)
 			v = 0;
-		if (v == LONG_MAX || v == LONG_MIN)
-			v = -1;
+		/*
+		 * no sensible argument is larger: cursor arithmetic on
+		 * the arguments must not overflow
+		 */
+		LIMIT(v, -65535, 65535);
 		csiescseq.arg[csiescseq.narg++] = v;
 		p = np;
 		if (sep == ';' && *p == ':')
