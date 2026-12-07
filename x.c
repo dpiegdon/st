@@ -1161,6 +1161,22 @@ xicdestroy(XIC xim, XPointer client, XPointer call)
 	return 1;
 }
 
+/*
+ * The default Xlib error handler exits. Requests built from data of the
+ * application inside the terminal (glyphs, titles, colors) can fail; losing
+ * the shell and everything running in it is worse than a missing glyph.
+ */
+static int
+xerror(Display *dpy, XErrorEvent *ev)
+{
+	char msg[128];
+
+	XGetErrorText(dpy, ev->error_code, msg, sizeof(msg));
+	fprintf(stderr, "X error ignored: %s (request %d.%d)\n",
+			msg, ev->request_code, ev->minor_code);
+	return 0;
+}
+
 void
 xinit(int cols, int rows)
 {
@@ -1172,6 +1188,7 @@ xinit(int cols, int rows)
 
 	if (!(xw.dpy = XOpenDisplay(NULL)))
 		die("can't open display\n");
+	XSetErrorHandler(xerror);
 	xw.scr = XDefaultScreen(xw.dpy);
 	xw.vis = XDefaultVisual(xw.dpy, xw.scr);
 
@@ -1376,11 +1393,17 @@ xmakeglyphfontspecs(XftGlyphFontSpec *specs, const Glyph *glyphs, int len, int x
 			fontpattern = FcFontSetMatch(0, fcsets, 1,
 					fcpattern, &fcres);
 
-			fbfont = XftFontOpenPattern(xw.dpy, fontpattern);
-			if (!fbfont)
-				die("XftFontOpenPattern failed seeking fallback font: %s\n",
-					strerror(errno));
-			glyphidx = XftCharIndex(xw.dpy, fbfont, rune);
+			/*
+			 * A font that cannot be found or opened is no reason
+			 * to kill the terminal over one character: treat the
+			 * rune as missing.
+			 */
+			fbfont = fontpattern ?
+				XftFontOpenPattern(xw.dpy, fontpattern) : NULL;
+			if (!fbfont && fontpattern)
+				FcPatternDestroy(fontpattern);
+			glyphidx = fbfont ?
+				XftCharIndex(xw.dpy, fbfont, rune) : 0;
 
 			FcPatternDestroy(fcpattern);
 			FcCharSetDestroy(fccharset);
@@ -1390,9 +1413,11 @@ xmakeglyphfontspecs(XftGlyphFontSpec *specs, const Glyph *glyphs, int len, int x
 			 * caching the font, and draw the missing glyph of the
 			 * main font (see below).
 			 */
-			if (!glyphidx && rune <= RUNE_MAX) {
-				XftFontClose(xw.dpy, fbfont);
-				frcmissing[rune / 8] |= 1 << (rune % 8);
+			if (!fbfont || (!glyphidx && rune <= RUNE_MAX)) {
+				if (fbfont)
+					XftFontClose(xw.dpy, fbfont);
+				if (rune <= RUNE_MAX)
+					frcmissing[rune / 8] |= 1 << (rune % 8);
 				f = -1;
 			}
 		}
