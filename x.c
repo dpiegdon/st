@@ -2257,8 +2257,10 @@ run(void)
 		if (FD_ISSET(ttyfd, &rfd) || xev) {
 			if (!drawing) {
 				trigger = now;
+				/* show blinking text, it may be drawn hidden */
 				if (IS_SET(MODE_BLINK)) {
 					win.mode ^= MODE_BLINK;
+					tsetdirtattr(ATTR_BLINK);
 				}
 				lastblink = now;
 				drawing = 1;
