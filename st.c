@@ -19,6 +19,7 @@
 
 #include "st.h"
 #include "win.h"
+#include "emoji.h"
 
 #if   defined(__linux)
  #include <pty.h>
@@ -128,7 +129,8 @@ typedef struct {
 	int charset;  /* current charset */
 	int icharset; /* selected charset for sequence */
 	int *tabs;
-	Rune lastc;   /* last printed char outside of sequence, 0 if control */
+	Rune lastc;   /* content of the cell printed last outside of sequence,
+	                 maybe a cluster; 0 if control */
 } Term;
 
 /* CSI Escape sequence structs */
@@ -186,6 +188,9 @@ static void tmoveato(int, int);
 static void tnewline(int);
 static void tputtab(int);
 static void tputc(Rune);
+static int tcluster(Rune, int);
+static Rune clusterintern(const Rune *, int);
+static int inranges(Rune, const Rune (*)[2], size_t);
 static void treset(void);
 static void tscrollup(int, int);
 static void tscrolldown(int, int);
@@ -222,6 +227,24 @@ static ssize_t xwrite(int, const char *, size_t);
 
 /* Globals */
 static Term term;
+
+/* grapheme clusters */
+typedef struct {
+	Rune cp[CLUSTER_LEN];
+	uchar len;
+} Cluster;
+
+static Cluster *clusters;                     /* len 0: free slot */
+static uint nclusters, clusterscap;           /* slots ever used, allocated */
+static uint clusterfree, nclusterfree;        /* search start, free slots */
+static uint clusterhash[CLUSTER_MAX * 2];     /* index + 1, 0 is empty */
+/* the cell printed last and the cursor state right after printing it */
+static struct {
+	int x, y;      /* cell, x is -1 if there is none */
+	Rune u;        /* its content */
+	int cx, cy;    /* cursor */
+	int wrap;
+} gc = { -1, 0, 0, 0, 0, 0 };
 static Selection sel;
 static CSIEscape csiescseq;
 static STREscape strescseq;
@@ -594,13 +617,20 @@ char *
 getsel(void)
 {
 	char *str, *ptr;
-	int y, bufsize, lastx, linelen, wrapped;
+	int y, i, n, bufsize, lastx, linelen, wrapped;
 	const Glyph *gp, *last;
+	const Rune *cp;
 
 	if (sel.ob.x == -1)
 		return NULL;
 
-	bufsize = (term.col+1) * (sel.ne.y-sel.nb.y+1) * UTF_SIZ;
+	/* one newline per row, and room for every code point of the rows */
+	bufsize = sel.ne.y - sel.nb.y + 2;
+	for (y = sel.nb.y; y <= sel.ne.y; y++) {
+		for (i = 0; i < term.col; i++)
+			bufsize += UTF_SIZ * MAX(1,
+					clusterget(term.line[y][i].u, &cp));
+	}
 	ptr = str = xmalloc(bufsize);
 
 	/* append every set & selected glyph to the selection */
@@ -630,7 +660,12 @@ getsel(void)
 			if (gp->mode & ATTR_WDUMMY)
 				continue;
 
-			ptr += utf8encode(gp->u, ptr);
+			if ((n = clusterget(gp->u, &cp))) {
+				for (i = 0; i < n; i++)
+					ptr += utf8encode(cp[i], ptr);
+			} else {
+				ptr += utf8encode(gp->u, ptr);
+			}
 		}
 
 		/*
@@ -1629,7 +1664,9 @@ void
 csihandle(void)
 {
 	char buf[40];
-	int len;
+	int len, i, n;
+	Rune rep[CLUSTER_LEN];
+	const Rune *cp;
 
 	switch (csiescseq.mode[0]) {
 	default:
@@ -1676,9 +1713,18 @@ csihandle(void)
 		break;
 	case 'b': /* REP -- if last char is printable print it <n> more times */
 		LIMIT(csiescseq.arg[0], 1, 65535);
-		if (term.lastc)
-			while (csiescseq.arg[0]-- > 0)
-				tputc(term.lastc);
+		if (!term.lastc)
+			break;
+		/* all code points of a cluster; tputc may move the table */
+		if ((n = clusterget(term.lastc, &cp))) {
+			memcpy(rep, cp, n * sizeof(Rune));
+		} else {
+			rep[0] = term.lastc;
+			n = 1;
+		}
+		while (csiescseq.arg[0]-- > 0)
+			for (i = 0; i < n; i++)
+				tputc(rep[i]);
 		break;
 	case 'C': /* CUF -- Cursor <n> Forward */
 	case 'a': /* HPR -- Cursor <n> Forward */
@@ -2149,12 +2195,20 @@ tdumpline(int n)
 {
 	char buf[UTF_SIZ];
 	const Glyph *bp, *end;
+	const Rune *cp;
+	int i, len;
 
 	bp = &term.line[n][0];
 	end = &bp[MIN(tlinelen(n), term.col) - 1];
 	if (bp != end || bp->u != ' ') {
-		for ( ; bp <= end; ++bp)
-			tprinter(buf, utf8encode(bp->u, buf));
+		for ( ; bp <= end; ++bp) {
+			if ((len = clusterget(bp->u, &cp))) {
+				for (i = 0; i < len; i++)
+					tprinter(buf, utf8encode(cp[i], buf));
+			} else {
+				tprinter(buf, utf8encode(bp->u, buf));
+			}
+		}
 	}
 	tprinter("\n", 1);
 }
@@ -2429,6 +2483,263 @@ eschandle(uchar ascii)
 	return 1;
 }
 
+int
+inranges(Rune u, const Rune (*r)[2], size_t n)
+{
+	size_t lo = 0, hi = n, mid;
+
+	while (lo < hi) {
+		mid = (lo + hi) / 2;
+		if (u < r[mid][0])
+			hi = mid;
+		else if (u > r[mid][1])
+			lo = mid + 1;
+		else
+			return 1;
+	}
+	return 0;
+}
+
+/* number of code points of a cluster cell (0 if u is a plain code point) */
+int
+clusterget(Rune u, const Rune **cp)
+{
+	if (!ISCLUSTER(u) || CLUSTER_IDX(u) >= nclusters)
+		return 0;
+	*cp = clusters[CLUSTER_IDX(u)].cp;
+	return clusters[CLUSTER_IDX(u)].len;
+}
+
+/* first code point: decides width, font and word boundaries */
+Rune
+clusterbase(Rune u)
+{
+	const Rune *cp;
+
+	if (!ISCLUSTER(u))
+		return u;
+	return clusterget(u, &cp) ? cp[0] : ' ';
+}
+
+static uint
+clusterhashof(const Rune *cp, int len)
+{
+	uint h = 2166136261u;
+	int i;
+
+	for (i = 0; i < len; i++)
+		h = (h ^ cp[i]) * 16777619u;
+	return h % LEN(clusterhash);
+}
+
+static void
+clustermark(uchar *mark, Rune u)
+{
+	if (ISCLUSTER(u) && CLUSTER_IDX(u) < nclusters)
+		mark[CLUSTER_IDX(u) / 8] |= 1 << (CLUSTER_IDX(u) % 8);
+}
+
+/*
+ * The table is full: free every cluster no cell of either screen refers
+ * to (most are prefixes of longer clusters, see tcluster()). Indices of
+ * the others stay valid.
+ */
+static void
+clustersweep(void)
+{
+	static uchar mark[CLUSTER_MAX / 8];
+	uint i, slot;
+	int x, y;
+
+	memset(mark, 0, sizeof(mark));
+	for (y = 0; y < term.row; y++) {
+		for (x = 0; x < term.col; x++) {
+			clustermark(mark, term.line[y][x].u);
+			clustermark(mark, term.alt[y][x].u);
+		}
+	}
+	clustermark(mark, gc.u);
+	clustermark(mark, term.lastc);
+
+	memset(clusterhash, 0, sizeof(clusterhash));
+	nclusterfree = 0;
+	clusterfree = 0;
+	for (i = 0; i < nclusters; i++) {
+		if (!(mark[i / 8] & (1 << (i % 8)))) {
+			clusters[i].len = 0;
+			nclusterfree++;
+			continue;
+		}
+		for (slot = clusterhashof(clusters[i].cp, clusters[i].len);
+				clusterhash[slot];
+				slot = (slot + 1) % LEN(clusterhash))
+			;
+		clusterhash[slot] = i + 1;
+	}
+}
+
+/* cell content for a cluster, 0 if the table is full */
+Rune
+clusterintern(const Rune *cp, int len)
+{
+	uint i, slot;
+	Cluster *c;
+
+	for (slot = clusterhashof(cp, len); clusterhash[slot];
+			slot = (slot + 1) % LEN(clusterhash)) {
+		c = &clusters[clusterhash[slot] - 1];
+		if (c->len == len && !memcmp(c->cp, cp, len * sizeof(Rune)))
+			return CLUSTER_BIT | (clusterhash[slot] - 1);
+	}
+	if (nclusters >= CLUSTER_MAX && !nclusterfree) {
+		clustersweep();
+		if (!nclusterfree)
+			return 0;
+		/* the hash table was rebuilt */
+		for (slot = clusterhashof(cp, len); clusterhash[slot];
+				slot = (slot + 1) % LEN(clusterhash))
+			;
+	}
+	if (nclusterfree) {
+		for (i = clusterfree; clusters[i].len; i++)
+			;
+		clusterfree = i + 1;
+		nclusterfree--;
+	} else {
+		if (nclusters >= clusterscap) {
+			clusterscap = clusterscap ? clusterscap * 2 : 256;
+			clusters = xrealloc(clusters,
+					clusterscap * sizeof(Cluster));
+		}
+		i = nclusters++;
+	}
+	c = &clusters[i];
+	memcpy(c->cp, cp, len * sizeof(Rune));
+	c->len = len;
+	clusterhash[slot] = i + 1;
+	xclusterchanged(i);
+	return CLUSTER_BIT | i;
+}
+
+/*
+ * Applications measure a grapheme cluster (base character plus combining
+ * marks, emoji sequence) as one character, so u must not get a cell of its
+ * own if it continues the cluster in the cell printed just before: it is
+ * added to that cell. A cluster that becomes an emoji only by its later
+ * parts (variation selector 16, keycap, skin tone, ZWJ-joined emoji, second
+ * flag letter) is widened to two cells then.
+ *
+ * Returns 1 if u was consumed. Zero-width code points without a cell to
+ * join are dropped.
+ */
+int
+tcluster(Rune u, int width)
+{
+	Rune tmp[CLUSTER_LEN], base, nu;
+	const Rune *cp;
+	Glyph *gp, g;
+	int n;
+
+	if (gc.x < 0 || gc.x >= term.col || gc.y >= term.row ||
+	    term.c.x != gc.cx || term.c.y != gc.cy ||
+	    (term.c.state & CURSOR_WRAPNEXT) != gc.wrap)
+		return width == 0;
+	gp = &term.line[gc.y][gc.x];
+	if (gp->u != gc.u || (gp->mode & ATTR_WDUMMY))
+		return width == 0;
+
+	if (!(n = clusterget(gp->u, &cp))) {
+		cp = &gp->u;
+		n = 1;
+	}
+	base = cp[0];
+
+	if (width == 0) {
+		/* combining mark, variation selector, ZWJ, tag, ... */
+	} else if (BETWEEN(u, 0x1F3FB, 0x1F3FF)) {
+		/* skin tone */
+		if (!inranges(base, emoji_extpict, LEN(emoji_extpict)))
+			return 0;
+	} else if (cp[n-1] == 0x200D) {
+		/* emoji ZWJ sequence */
+		if (!inranges(u, emoji_extpict, LEN(emoji_extpict)) ||
+		    !inranges(base, emoji_extpict, LEN(emoji_extpict)))
+			return 0;
+	} else if (BETWEEN(u, 0x1F1E6, 0x1F1FF)) {
+		/* second regional indicator of a flag */
+		if (n != 1 || !BETWEEN(base, 0x1F1E6, 0x1F1FF))
+			return 0;
+	} else {
+		return 0;
+	}
+
+	if (n >= CLUSTER_LEN)
+		return 1;
+	memcpy(tmp, cp, n * sizeof(Rune));
+	tmp[n] = u;
+	if (!(nu = clusterintern(tmp, n + 1)))
+		return 1;
+
+	if (selected(gc.x, gc.y))
+		selclear();
+	gp = &term.line[gc.y][gc.x];
+	gp->u = gc.u = term.lastc = nu;
+	term.dirty[gc.y] = 1;
+
+	if ((gp->mode & ATTR_WIDE) || term.col < 2)
+		return 1;
+	if (!(u == 0xFE0F && inranges(base, emoji_vs16, LEN(emoji_vs16))) &&
+	    !(u == 0x20E3 && (BETWEEN(base, '0', '9') || base == '#' ||
+	                      base == '*')) &&
+	    !BETWEEN(u, 0x1F1E6, 0x1F1FF) && width == 0)
+		return 1;
+
+	if (gc.x + 1 >= term.col) {
+		/*
+		 * no room to widen in the last column: move the cluster to
+		 * where a wide character arriving here would go, the next
+		 * row (see tputc) or the last two columns
+		 */
+		g = *gp;
+		g.mode &= ~(ATTR_WRAP | ATTR_WRAPPAD);
+		if (IS_SET(MODE_WRAP)) {
+			tsetchar(' ', &g, gc.x, gc.y);
+			gp->mode = ATTR_WRAP | ATTR_WRAPPAD;
+			tnewline(1);
+		} else {
+			tmoveto(term.col - 2, gc.y);
+		}
+		gc.x = term.c.x;
+		gc.y = term.c.y;
+		if (selected(gc.x, gc.y))
+			selclear();
+		tsetchar(nu, &g, gc.x, gc.y);
+		gp = &term.line[gc.y][gc.x];
+	}
+
+	/* widen: the cursor is right behind the cell */
+	if (selected(gc.x + 1, gc.y))
+		selclear();
+	if ((gp[1].mode & ATTR_WIDE) && gc.x + 2 < term.col) {
+		gp[2].u = ' ';
+		gp[2].mode &= ~ATTR_WDUMMY;
+	}
+	gp->mode |= ATTR_WIDE;
+	gp[1] = *gp;
+	gp[1].u = '\0';
+	gp[1].mode = ATTR_WDUMMY;
+	if (gc.x + 2 < term.col) {
+		tmoveto(gc.x + 2, gc.y);
+	} else {
+		tmoveto(gc.x, gc.y);
+		term.c.state |= CURSOR_WRAPNEXT;
+	}
+	gc.cx = term.c.x;
+	gc.cy = term.c.y;
+	gc.wrap = term.c.state & CURSOR_WRAPNEXT;
+	return 1;
+}
+
 void
 tputc(Rune u)
 {
@@ -2445,6 +2756,12 @@ tputc(Rune u)
 		len = utf8encode(u, c);
 		if (!control && (width = wcwidth(u)) == -1)
 			width = 1;
+		/*
+		 * regional indicators (flag letters) have emoji presentation
+		 * and are wide for applications and tmux, but not for libc
+		 */
+		if (BETWEEN(u, 0x1F1E6, 0x1F1FF))
+			width = 2;
 	}
 
 	if (IS_SET(MODE_PRINT))
@@ -2540,6 +2857,10 @@ check_control_code:
 		 */
 		return;
 	}
+	/* part of the grapheme cluster in the cell printed before? */
+	if (u >= 0x300 && IS_SET(MODE_UTF8) && tcluster(u, width))
+		return;
+
 	if (selected(term.c.x, term.c.y))
 		selclear();
 
@@ -2572,6 +2893,9 @@ check_control_code:
 
 	tsetchar(u, &term.c.attr, term.c.x, term.c.y);
 	term.lastc = u;
+	gc.x = term.c.x;
+	gc.y = term.c.y;
+	gc.u = gp->u;
 
 	if (width == 2) {
 		gp->mode |= ATTR_WIDE;
@@ -2589,6 +2913,9 @@ check_control_code:
 	} else {
 		term.c.state |= CURSOR_WRAPNEXT;
 	}
+	gc.cx = term.c.x;
+	gc.cy = term.c.y;
+	gc.wrap = term.c.state & CURSOR_WRAPNEXT;
 }
 
 int

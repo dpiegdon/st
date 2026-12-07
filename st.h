@@ -70,6 +70,17 @@ typedef struct {
 
 typedef Glyph *Line;
 
+/*
+ * A cell holding a grapheme cluster of several code points (emoji sequence,
+ * base character with combining marks) stores an index into the cluster
+ * table instead of a code point; see tcluster() in st.c.
+ */
+#define CLUSTER_BIT     0x80000000u
+#define CLUSTER_LEN     16      /* code points per cluster */
+#define CLUSTER_MAX     32768   /* distinct clusters */
+#define ISCLUSTER(u)    (((u) & CLUSTER_BIT) != 0)
+#define CLUSTER_IDX(u)  ((u) & ~CLUSTER_BIT)
+
 typedef union {
 	int i;
 	uint ui;
@@ -108,6 +119,8 @@ int selected(int, int);
 char *getsel(void);
 
 size_t utf8encode(Rune, char *);
+int clusterget(Rune, const Rune **);
+Rune clusterbase(Rune);
 
 void *xmalloc(size_t);
 void *xrealloc(void *, size_t);

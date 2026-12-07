@@ -13,6 +13,8 @@
 #include <X11/cursorfont.h>
 #include <X11/keysym.h>
 #include <X11/Xft/Xft.h>
+#include <hb.h>
+#include <hb-ft.h>
 #include <X11/XKBlib.h>
 
 char *argv0;
@@ -230,7 +232,8 @@ enum {
 	FRC_NORMAL,
 	FRC_ITALIC,
 	FRC_BOLD,
-	FRC_ITALICBOLD
+	FRC_ITALICBOLD,
+	FRC_COLOR = 4   /* flag: looked up for an emoji sequence */
 };
 
 typedef struct {
@@ -250,6 +253,15 @@ static int frccap = 0;
  */
 static uchar frcmissing[(RUNE_MAX + 1) / 8];
 #define FRC_ISMISSING(r) ((r) <= RUNE_MAX && (frcmissing[(r) / 8] & (1 << ((r) % 8))))
+
+/* glyph a grapheme cluster is shaped to, per cluster table index */
+typedef struct {
+	XftFont *font;
+	FT_UInt glyph;
+} Clustercache;
+
+static Clustercache *ccache;
+static uint ccachelen;
 static char *usedfont = NULL;
 static double usedfontsize = 0;
 static double defaultfontsize = 0;
@@ -1100,6 +1112,9 @@ xunloadfonts(void)
 	while (frclen > 0)
 		XftFontClose(xw.dpy, frc[--frclen].font);
 	memset(frcmissing, 0, sizeof(frcmissing));
+	/* the cached font pointers are stale now */
+	if (ccachelen)
+		memset(ccache, 0, ccachelen * sizeof(Clustercache));
 
 	xunloadfont(&dc.font);
 	xunloadfont(&dc.bfont);
@@ -1294,6 +1309,78 @@ xinit(int cols, int rows)
 		xsel.xtarget = XA_STRING;
 }
 
+/* variation selector 16, ZWJ, keycap, skin tone, flag or tag sequence */
+static int
+isemojicluster(const Rune *cp, int n)
+{
+	int i;
+
+	if (BETWEEN(cp[0], 0x1F1E6, 0x1F1FF))
+		return 1;
+	for (i = 1; i < n; i++) {
+		if (cp[i] == 0xFE0F || cp[i] == 0x200D || cp[i] == 0x20E3 ||
+		    BETWEEN(cp[i], 0x1F3FB, 0x1F3FF) ||
+		    BETWEEN(cp[i], 0xE0020, 0xE007F))
+			return 1;
+	}
+	return 0;
+}
+
+/* cluster table index idx holds a new cluster: forget its shaped glyph */
+void
+xclusterchanged(uint idx)
+{
+	if (idx < ccachelen)
+		ccache[idx].font = NULL;
+}
+
+/*
+ * Glyph of font for a whole grapheme cluster: the cluster is shaped, and if
+ * the font combines it into a single glyph (emoji sequence, precomposed
+ * accented letter) that glyph is used, otherwise the glyph of the first
+ * code point (fallback).
+ */
+static FT_UInt
+xclusterglyph(XftFont *font, Rune u, const Rune *cp, int n, FT_UInt fallback)
+{
+	uint idx = CLUSTER_IDX(u), len;
+	hb_glyph_info_t *info;
+	hb_buffer_t *buf;
+	hb_font_t *hbfont;
+	FT_Face face;
+	FT_UInt glyph = fallback;
+
+	if (idx >= CLUSTER_MAX)
+		return fallback;
+	if (idx >= ccachelen) {
+		len = MIN(MAX(idx + 1, ccachelen * 2), CLUSTER_MAX);
+		ccache = xrealloc(ccache, len * sizeof(Clustercache));
+		memset(ccache + ccachelen, 0,
+				(len - ccachelen) * sizeof(Clustercache));
+		ccachelen = len;
+	}
+	if (ccache[idx].font == font)
+		return ccache[idx].glyph;
+
+	if ((face = XftLockFace(font))) {
+		hbfont = hb_ft_font_create(face, NULL);
+		buf = hb_buffer_create();
+		hb_buffer_add_codepoints(buf, cp, n, 0, n);
+		hb_buffer_guess_segment_properties(buf);
+		hb_shape(hbfont, buf, NULL, 0);
+		info = hb_buffer_get_glyph_infos(buf, &len);
+		if (len == 1 && info[0].codepoint)
+			glyph = info[0].codepoint;
+		hb_buffer_destroy(buf);
+		hb_font_destroy(hbfont);
+		XftUnlockFace(font);
+	}
+
+	ccache[idx].font = font;
+	ccache[idx].glyph = glyph;
+	return glyph;
+}
+
 int
 xmakeglyphfontspecs(XftGlyphFontSpec *specs, const Glyph *glyphs, int len, int x, int y)
 {
@@ -1310,11 +1397,15 @@ xmakeglyphfontspecs(XftGlyphFontSpec *specs, const Glyph *glyphs, int len, int x
 	FcFontSet *fcsets[] = { NULL };
 	FcCharSet *fccharset;
 	int i, f, numspecs = 0;
+	const Rune *cp;
+	int ncp, emoji, flags;
 
 	for (i = 0, xp = winx, yp = winy + font->ascent; i < len; ++i) {
 		/* Fetch rune and mode for current glyph. */
-		rune = glyphs[i].u;
+		rune = clusterbase(glyphs[i].u);
 		mode = glyphs[i].mode;
+		ncp = clusterget(glyphs[i].u, &cp);
+		emoji = ncp && isemojicluster(cp, ncp);
 
 		/* Skip dummy wide-character spacing. */
 		if (mode == ATTR_WDUMMY)
@@ -1339,9 +1430,18 @@ xmakeglyphfontspecs(XftGlyphFontSpec *specs, const Glyph *glyphs, int len, int x
 			yp = winy + font->ascent;
 		}
 
-		/* Lookup character index with default font. */
-		glyphidx = XftCharIndex(xw.dpy, font->match, rune);
+again:
+		/*
+		 * Lookup character index with default font. An emoji
+		 * sequence goes to the fallback fonts, preferring a color
+		 * font, even if the default font has its first code point.
+		 */
+		flags = frcflags | (emoji ? FRC_COLOR : 0);
+		glyphidx = emoji ? 0 : XftCharIndex(xw.dpy, font->match, rune);
 		if (glyphidx) {
+			if (ncp)
+				glyphidx = xclusterglyph(font->match,
+						glyphs[i].u, cp, ncp, glyphidx);
 			specs[numspecs].font = font->match;
 			specs[numspecs].glyph = glyphidx;
 			specs[numspecs].x = (short)xp;
@@ -1355,10 +1455,10 @@ xmakeglyphfontspecs(XftGlyphFontSpec *specs, const Glyph *glyphs, int len, int x
 		for (f = FRC_ISMISSING(rune) ? -1 : 0; f >= 0 && f < frclen; f++) {
 			glyphidx = XftCharIndex(xw.dpy, frc[f].font, rune);
 			/* Everything correct. */
-			if (glyphidx && frc[f].flags == frcflags)
+			if (glyphidx && frc[f].flags == flags)
 				break;
 			/* We got a default font for a not found glyph. */
-			if (!glyphidx && frc[f].flags == frcflags
+			if (!glyphidx && frc[f].flags == flags
 					&& frc[f].unicodep == rune) {
 				break;
 			}
@@ -1385,6 +1485,8 @@ xmakeglyphfontspecs(XftGlyphFontSpec *specs, const Glyph *glyphs, int len, int x
 			FcPatternAddCharSet(fcpattern, FC_CHARSET,
 					fccharset);
 			FcPatternAddBool(fcpattern, FC_SCALABLE, 1);
+			if (emoji)
+				FcPatternAddBool(fcpattern, FC_COLOR, FcTrue);
 
 			FcConfigSubstitute(0, fcpattern,
 					FcMatchPattern);
@@ -1416,10 +1518,16 @@ xmakeglyphfontspecs(XftGlyphFontSpec *specs, const Glyph *glyphs, int len, int x
 			if (!fbfont || (!glyphidx && rune <= RUNE_MAX)) {
 				if (fbfont)
 					XftFontClose(xw.dpy, fbfont);
-				if (rune <= RUNE_MAX)
+				if (rune <= RUNE_MAX && !emoji)
 					frcmissing[rune / 8] |= 1 << (rune % 8);
 				f = -1;
 			}
+		}
+
+		/* no font for the emoji sequence: draw it like plain text */
+		if (emoji && (f < 0 || !glyphidx)) {
+			emoji = 0;
+			goto again;
 		}
 
 		if (f < 0) {
@@ -1440,13 +1548,16 @@ xmakeglyphfontspecs(XftGlyphFontSpec *specs, const Glyph *glyphs, int len, int x
 			}
 
 			frc[frclen].font = fbfont;
-			frc[frclen].flags = frcflags;
+			frc[frclen].flags = flags;
 			frc[frclen].unicodep = rune;
 
 			f = frclen;
 			frclen++;
 		}
 
+		if (ncp && glyphidx)
+			glyphidx = xclusterglyph(frc[f].font, glyphs[i].u,
+					cp, ncp, glyphidx);
 		specs[numspecs].font = frc[f].font;
 		specs[numspecs].glyph = glyphidx;
 		specs[numspecs].x = (short)xp;
