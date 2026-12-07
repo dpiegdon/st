@@ -180,6 +180,7 @@ static void tdeleteline(int);
 static void tinsertblank(int);
 static void tinsertblankline(int);
 static int tlinelen(int);
+static int tlinewrapped(int);
 static void tmoveto(int, int);
 static void tmoveato(int, int);
 static void tnewline(int);
@@ -405,13 +406,27 @@ selinit(void)
 	sel.ob.x = -1;
 }
 
+/*
+ * Does row y continue on the next row? The flag is on the last cell, or on
+ * the first cell of a wide character filling the last two columns.
+ */
+int
+tlinewrapped(int y)
+{
+	const Glyph *gp = &term.line[y][term.col - 1];
+
+	if ((gp->mode & ATTR_WDUMMY) && term.col > 1)
+		--gp;
+	return (gp->mode & ATTR_WRAP) != 0;
+}
+
 int
 tlinelen(int y)
 {
 	int i = term.col;
 
-	if (term.line[y][i - 1].mode & ATTR_WRAP)
-		return i;
+	if (tlinewrapped(y))
+		return (term.line[y][i - 1].mode & ATTR_WRAPPAD) ? i - 1 : i;
 
 	while (i > 0 && term.line[y][i - 1].u == ' ')
 		--i;
@@ -512,7 +527,7 @@ selected(int x, int y)
 void
 selsnap(int *x, int *y, int direction)
 {
-	int newx, newy, xt, yt;
+	int newx, newy, yt;
 	int delim, prevdelim;
 	const Glyph *gp, *prevgp;
 
@@ -533,11 +548,8 @@ selsnap(int *x, int *y, int direction)
 				if (!BETWEEN(newy, 0, term.row - 1))
 					break;
 
-				if (direction > 0)
-					yt = *y, xt = *x;
-				else
-					yt = newy, xt = newx;
-				if (!(term.line[yt][xt].mode & ATTR_WRAP))
+				yt = (direction > 0) ? *y : newy;
+				if (!tlinewrapped(yt))
 					break;
 			}
 
@@ -565,17 +577,13 @@ selsnap(int *x, int *y, int direction)
 		*x = (direction < 0) ? 0 : term.col - 1;
 		if (direction < 0) {
 			for (; *y > 0; *y += direction) {
-				if (!(term.line[*y-1][term.col-1].mode
-						& ATTR_WRAP)) {
+				if (!tlinewrapped(*y - 1))
 					break;
-				}
 			}
 		} else if (direction > 0) {
 			for (; *y < term.row-1; *y += direction) {
-				if (!(term.line[*y][term.col-1].mode
-						& ATTR_WRAP)) {
+				if (!tlinewrapped(*y))
 					break;
-				}
 			}
 		}
 		break;
@@ -586,7 +594,7 @@ char *
 getsel(void)
 {
 	char *str, *ptr;
-	int y, bufsize, lastx, linelen, blank;
+	int y, bufsize, lastx, linelen, wrapped;
 	const Glyph *gp, *last;
 
 	if (sel.ob.x == -1)
@@ -609,12 +617,14 @@ getsel(void)
 			gp = &term.line[y][sel.nb.y == y ? sel.nb.x : 0];
 			lastx = (sel.ne.y == y) ? sel.ne.x : term.col-1;
 		}
+		/*
+		 * trailing blanks of a row that continues on the next one are
+		 * part of the text; last may point at line[y][-1]
+		 */
+		wrapped = sel.type != SEL_RECTANGULAR && tlinewrapped(y);
 		last = &term.line[y][MIN(lastx, linelen-1)];
-		while (last >= gp && last->u == ' ')
+		while (!wrapped && last >= gp && last->u == ' ')
 			--last;
-
-		/* nothing but blanks selected: last may point at line[y][-1] */
-		blank = last < gp;
 
 		for ( ; gp <= last; ++gp) {
 			if (gp->mode & ATTR_WDUMMY)
@@ -632,9 +642,7 @@ getsel(void)
 		 * st.
 		 * FIXME: Fix the computer world.
 		 */
-		if ((y < sel.ne.y || lastx >= linelen) &&
-		    (blank || !(last->mode & ATTR_WRAP) ||
-		     sel.type == SEL_RECTANGULAR))
+		if ((y < sel.ne.y || lastx >= linelen) && !wrapped)
 			*ptr++ = '\n';
 	}
 	*ptr = 0;
@@ -2548,9 +2556,16 @@ check_control_code:
 	}
 
 	if (term.c.x+width > term.col) {
-		if (IS_SET(MODE_WRAP))
+		if (IS_SET(MODE_WRAP)) {
+			/*
+			 * a wide character does not fit into the last
+			 * column: blank it and mark the row as wrapped, the
+			 * blank is no part of the text
+			 */
+			tsetchar(' ', &term.c.attr, term.c.x, term.c.y);
+			gp->mode = ATTR_WRAP | ATTR_WRAPPAD;
 			tnewline(1);
-		else
+		} else
 			tmoveto(term.col - width, term.c.y);
 		gp = &term.line[term.c.y][term.c.x];
 	}
