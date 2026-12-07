@@ -121,6 +121,8 @@ char *getsel(void);
 size_t utf8encode(Rune, char *);
 int clusterget(Rune, const Rune **);
 Rune clusterbase(Rune);
+int istextemoji(Rune);
+int ispictographic(Rune);
 
 void *xmalloc(size_t);
 void *xrealloc(void *, size_t);

@@ -2521,6 +2521,19 @@ clusterbase(Rune u)
 	return clusterget(u, &cp) ? cp[0] : ' ';
 }
 
+/* symbol that is text (one cell) unless followed by variation selector 16 */
+int
+istextemoji(Rune u)
+{
+	return inranges(u, emoji_vs16, LEN(emoji_vs16));
+}
+
+int
+ispictographic(Rune u)
+{
+	return inranges(u, emoji_extpict, LEN(emoji_extpict));
+}
+
 static uint
 clusterhashof(const Rune *cp, int len)
 {

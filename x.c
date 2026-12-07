@@ -233,7 +233,8 @@ enum {
 	FRC_ITALIC,
 	FRC_BOLD,
 	FRC_ITALICBOLD,
-	FRC_COLOR = 4   /* flag: looked up for an emoji sequence */
+	FRC_COLOR = 4,  /* flag: looked up for an emoji sequence */
+	FRC_TEXT = 8    /* flag: looked up for a one cell wide symbol */
 };
 
 typedef struct {
@@ -247,12 +248,15 @@ static Fontcache *frc = NULL;
 static int frclen = 0;
 static int frccap = 0;
 /*
- * Runes that no font provides, one bit per rune. They must not get a font
- * cache entry each: output with many distinct unknown runes would grow the
- * cache, and the linear search through it, without bound.
+ * Runes that no font provides, one bit per rune, for any font and for a
+ * color (emoji) or non-color (text) font looked up first. They must not get
+ * a font cache entry each: output with many distinct unknown runes would
+ * grow the cache, and the linear search through it, without bound.
  */
-static uchar frcmissing[(RUNE_MAX + 1) / 8];
-#define FRC_ISMISSING(r) ((r) <= RUNE_MAX && (frcmissing[(r) / 8] & (1 << ((r) % 8))))
+enum { MISSING_ANY, MISSING_COLOR, MISSING_TEXT };
+static uchar frcmissing[3][(RUNE_MAX + 1) / 8];
+#define FRC_ISMISSING(k, r) ((r) <= RUNE_MAX && \
+		(frcmissing[k][(r) / 8] & (1 << ((r) % 8))))
 
 /* glyph a grapheme cluster is shaped to, per cluster table index */
 typedef struct {
@@ -1396,16 +1400,23 @@ xmakeglyphfontspecs(XftGlyphFontSpec *specs, const Glyph *glyphs, int len, int x
 	XftFont *fbfont;
 	FcFontSet *fcsets[] = { NULL };
 	FcCharSet *fccharset;
-	int i, f, numspecs = 0;
+	int i, f, kind, numspecs = 0;
 	const Rune *cp;
-	int ncp, emoji, flags;
+	int ncp, emoji, text, flags;
 
 	for (i = 0, xp = winx, yp = winy + font->ascent; i < len; ++i) {
 		/* Fetch rune and mode for current glyph. */
 		rune = clusterbase(glyphs[i].u);
 		mode = glyphs[i].mode;
 		ncp = clusterget(glyphs[i].u, &cp);
-		emoji = ncp && isemojicluster(cp, ncp);
+		/* emoji sequence, or a single emoji that is two cells wide */
+		emoji = ncp ? isemojicluster(cp, ncp) :
+			(mode & ATTR_WIDE) && ispictographic(rune);
+		/*
+		 * a symbol in text presentation has one cell: the glyph of a
+		 * color emoji font is twice as wide and would be cut off
+		 */
+		text = !emoji && !(mode & ATTR_WIDE) && istextemoji(rune);
 
 		/* Skip dummy wide-character spacing. */
 		if (mode == ATTR_WDUMMY)
@@ -1433,10 +1444,12 @@ xmakeglyphfontspecs(XftGlyphFontSpec *specs, const Glyph *glyphs, int len, int x
 again:
 		/*
 		 * Lookup character index with default font. An emoji
-		 * sequence goes to the fallback fonts, preferring a color
-		 * font, even if the default font has its first code point.
+		 * goes to the fallback fonts, preferring a color font, even
+		 * if the default font has its first code point.
 		 */
-		flags = frcflags | (emoji ? FRC_COLOR : 0);
+		flags = frcflags | (emoji ? FRC_COLOR : 0)
+				| (text ? FRC_TEXT : 0);
+		kind = emoji ? MISSING_COLOR : text ? MISSING_TEXT : MISSING_ANY;
 		glyphidx = emoji ? 0 : XftCharIndex(xw.dpy, font->match, rune);
 		if (glyphidx) {
 			if (ncp)
@@ -1452,7 +1465,8 @@ again:
 		}
 
 		/* Fallback on font cache, search the font cache for match. */
-		for (f = FRC_ISMISSING(rune) ? -1 : 0; f >= 0 && f < frclen; f++) {
+		for (f = FRC_ISMISSING(kind, rune) ? -1 : 0;
+				f >= 0 && f < frclen; f++) {
 			glyphidx = XftCharIndex(xw.dpy, frc[f].font, rune);
 			/* Everything correct. */
 			if (glyphidx && frc[f].flags == flags)
@@ -1485,8 +1499,12 @@ again:
 			FcPatternAddCharSet(fcpattern, FC_CHARSET,
 					fccharset);
 			FcPatternAddBool(fcpattern, FC_SCALABLE, 1);
-			if (emoji)
-				FcPatternAddBool(fcpattern, FC_COLOR, FcTrue);
+			if (emoji || text) {
+				/* a value already in the pattern would win */
+				FcPatternDel(fcpattern, FC_COLOR);
+				FcPatternAddBool(fcpattern, FC_COLOR,
+						emoji ? FcTrue : FcFalse);
+			}
 
 			FcConfigSubstitute(0, fcpattern,
 					FcMatchPattern);
@@ -1518,15 +1536,16 @@ again:
 			if (!fbfont || (!glyphidx && rune <= RUNE_MAX)) {
 				if (fbfont)
 					XftFontClose(xw.dpy, fbfont);
-				if (rune <= RUNE_MAX && !emoji)
-					frcmissing[rune / 8] |= 1 << (rune % 8);
+				if (rune <= RUNE_MAX)
+					frcmissing[kind][rune / 8] |=
+						1 << (rune % 8);
 				f = -1;
 			}
 		}
 
-		/* no font for the emoji sequence: draw it like plain text */
-		if (emoji && (f < 0 || !glyphidx)) {
-			emoji = 0;
+		/* no font of the preferred kind: look for any font */
+		if ((emoji || text) && (f < 0 || !glyphidx)) {
+			emoji = text = 0;
 			goto again;
 		}
 
