@@ -2002,6 +2002,8 @@ xsetmode(int set, unsigned int flags)
 int
 xsetcursor(int cursor)
 {
+	if (cursor == 0) /* reset to the configured style */
+		cursor = cursorstyle;
 	if (!BETWEEN(cursor, 0, 8)) /* 7-8: st extensions */
 		return 1;
 	win.cursor = cursor;
