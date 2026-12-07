@@ -1365,6 +1365,13 @@ tdefcolor(const int *attr, int *npar, int l)
 	int32_t idx = -1;
 	uint r, g, b;
 
+	if (*npar + 1 >= l) {
+		fprintf(stderr,
+			"erresc(38): Incorrect number of parameters (%d)\n",
+			*npar);
+		return idx;
+	}
+
 	switch (attr[*npar + 1]) {
 	case 2: /* direct color in RGB space */
 		if (*npar + 4 >= l) {
