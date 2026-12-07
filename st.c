@@ -586,7 +586,7 @@ char *
 getsel(void)
 {
 	char *str, *ptr;
-	int y, bufsize, lastx, linelen;
+	int y, bufsize, lastx, linelen, blank;
 	const Glyph *gp, *last;
 
 	if (sel.ob.x == -1)
@@ -613,6 +613,9 @@ getsel(void)
 		while (last >= gp && last->u == ' ')
 			--last;
 
+		/* nothing but blanks selected: last may point at line[y][-1] */
+		blank = last < gp;
+
 		for ( ; gp <= last; ++gp) {
 			if (gp->mode & ATTR_WDUMMY)
 				continue;
@@ -630,7 +633,8 @@ getsel(void)
 		 * FIXME: Fix the computer world.
 		 */
 		if ((y < sel.ne.y || lastx >= linelen) &&
-		    (!(last->mode & ATTR_WRAP) || sel.type == SEL_RECTANGULAR))
+		    (blank || !(last->mode & ATTR_WRAP) ||
+		     sel.type == SEL_RECTANGULAR))
 			*ptr++ = '\n';
 	}
 	*ptr = 0;
