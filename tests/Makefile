@@ -85,7 +85,11 @@ check-misc:
 coverage:
 	sh coverage.sh
 
+# speed of the working tree, next to that of the revisions in BASE
+bench:
+	sh bench.sh $(BASE)
+
 clean:
 	rm -rf $(B)
 
-.PHONY: check check-term check-x check-e2e check-misc coverage clean
+.PHONY: check check-term check-x check-e2e check-misc coverage bench clean
