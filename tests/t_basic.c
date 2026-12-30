@@ -22,6 +22,43 @@ letters(int col, int nrow)
 /* scrolling */
 /* erasing, inserting, deleting */
 /* wide characters */
+TEST(basic_editing_keeps_wide_cells_paired)
+{
+	/* 0123456789: wide characters at 0-1, 2-3, ..., 8-9 */
+	static const char *wide = "\344\270\255\344\270\255\344\270\255"
+	                          "\344\270\255\344\270\255";
+	static const char *ops[] = {
+		"\033[1;2H\033[K",      /* erase from a second half */
+		"\033[1;4H\033[1K",     /* erase up to a first half */
+		"\033[1;4H\033[X",      /* erase a second half */
+		"\033[1;3H\033[X",      /* erase a first half */
+		"\033[1;4H\033[P",      /* delete a second half */
+		"\033[1;3H\033[P",      /* delete a first half */
+		"\033[1;4H\033[@",      /* insert in the middle of one */
+		"\033[1;3H\033[3@",     /* push one half over the edge */
+		"\033[1;4H\033[4hx\033[4l",
+		"\033[1;3H\033[4hx\033[4l",
+		"\033[1;4H\033[J",
+		"\033[1;4H\033[1J",
+		"\033[1;10Hx",
+		"\033[1;9Hx",
+		"\033[1;4H\033[2b",
+	};
+	char buf[128];
+	size_t i;
+
+	for (i = 0; i < LEN(ops); i++) {
+		reset(10, 3);
+		feed(wide);
+		feed(ops[i]);
+		if (!widecellsok()) {
+			snprintf(buf, sizeof(buf), "%s", row(0));
+			T_FAIL("op %zu leaves half a wide character: \"%s\"",
+			       i, buf);
+		}
+	}
+}
+
 /* modes */
 /* reports */
 /* string sequences */
@@ -74,6 +111,22 @@ TEST(basic_csi_overlong)
 /* UTF-8 */
 /* selection */
 /* resize */
+TEST(basic_resize_cuts_wide_characters_cleanly)
+{
+	int col;
+
+	for (col = 9; col >= 1; col--) {
+		reset(10, 3);
+		feed("\344\270\255\344\270\255\344\270\255\344\270\255\344\270\255");
+		feed("\r\na\344\270\255\344\270\255\344\270\255\344\270\255b");
+		tresize(col, 3);
+		if (!widecellsok())
+			T_FAIL("%d columns: half a wide character is left", col);
+		tresize(10, 3);
+		CHECK(widecellsok());
+	}
+}
+
 /* drawing */
 /* the program of the terminal */
 /* robustness */

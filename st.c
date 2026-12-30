@@ -177,6 +177,7 @@ static void tdumpsel(void);
 static void tdumpline(int);
 static void tdump(void);
 static void tclearregion(int, int, int, int);
+static void twidefix(Line, int);
 static void tcursor(int);
 static void tdeletechar(int);
 static void tdeleteline(int);
@@ -1295,6 +1296,32 @@ tsetchar(Rune u, const Glyph *attr, int x, int y)
 	term.line[y][x].u = u;
 }
 
+/*
+ * Erasing, inserting, deleting and resizing can cut a wide character in
+ * two. Blank the half that is left in the first col cells of the row: a
+ * wide cell without its dummy is drawn over its neighbour and shifts the
+ * rest of the row.
+ */
+void
+twidefix(Line line, int col)
+{
+	int x;
+
+	for (x = 0; x < col; x++) {
+		if (line[x].mode & ATTR_WIDE) {
+			if (x + 1 < col && (line[x+1].mode & ATTR_WDUMMY)) {
+				x++;
+				continue;
+			}
+			line[x].u = ' ';
+			line[x].mode &= ~ATTR_WIDE;
+		} else if (line[x].mode & ATTR_WDUMMY) {
+			line[x].u = ' ';
+			line[x].mode &= ~ATTR_WDUMMY;
+		}
+	}
+}
+
 void
 tclearregion(int x1, int y1, int x2, int y2)
 {
@@ -1322,6 +1349,7 @@ tclearregion(int x1, int y1, int x2, int y2)
 			gp->mode = 0;
 			gp->u = ' ';
 		}
+		twidefix(term.line[y], term.col);
 	}
 }
 
@@ -2956,6 +2984,7 @@ check_control_code:
 	if (IS_SET(MODE_INSERT) && term.c.x+width < term.col) {
 		memmove(gp+width, gp, (term.col - term.c.x - width) * sizeof(Glyph));
 		gp->mode &= ~ATTR_WIDE;
+		twidefix(term.line[term.c.y], term.col);
 	}
 
 	if (term.c.x+width > term.col) {
@@ -3099,6 +3128,11 @@ tresize(int col, int row)
 			/* nothing */ ;
 		for (bp += tabspaces; bp < term.tabs + col; bp += tabspaces)
 			*bp = 1;
+	}
+	/* a wide character cut by the new right edge */
+	for (i = 0; i < minrow; i++) {
+		twidefix(term.line[i], mincol);
+		twidefix(term.alt[i], mincol);
 	}
 	/* update terminal size */
 	term.col = col;
