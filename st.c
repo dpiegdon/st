@@ -2434,6 +2434,8 @@ tcontrolcode(uchar ascii)
 		/* FALLTHROUGH */
 	case '\030': /* CAN */
 		csireset();
+		/* whatever sequence was on its way is over */
+		term.esc = 0;
 		break;
 	case '\005': /* ENQ (IGNORED) */
 	case '\000': /* NUL (IGNORED) */

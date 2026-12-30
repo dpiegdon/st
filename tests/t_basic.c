@@ -63,6 +63,26 @@ TEST(basic_editing_keeps_wide_cells_paired)
 /* reports */
 /* string sequences */
 /* the parser */
+TEST(basic_csi_is_interrupted_and_restarted)
+{
+	reset(20, 3);
+	feed("\033[1;3\030mA");
+	CHECK_STR(row(0), "mA");
+	CHECK_INT(cell(1, 0)->mode, 0);
+	/* SUB shows a question mark where the cursor is and stays there */
+	feed("\r\033[2K\033[1\032");
+	CHECK_STR(row(0), "?");
+	feed("B");
+	CHECK_STR(row(0), "B");
+	feed("\r\033[2K\033[1\033[4mC");
+	CHECK_INT(cell(0, 0)->mode, ATTR_UNDERLINE);
+	/* control characters inside a sequence are carried out */
+	feed("\033[0m\r\033[2Kab\033[\b1CD");
+	CHECK_STR(row(0), "abD");
+	feed("\r\033[2K\033[\n3CE");
+	CHECK_STR(row(1), "   E");
+}
+
 TEST(basic_csi_overlong)
 {
 	char buf[4096];
