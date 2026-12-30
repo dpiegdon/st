@@ -1,1 +1,135 @@
 /* See LICENSE file for copyright and license details. */
+/*
+ * Basic coverage of the terminal: printing, cursor, scrolling, erasing,
+ * modes, reports, string sequences, UTF-8, selection, resize.
+ */
+
+/* rows "a", "b", "c", ... on a fresh screen, cursor behind the last */
+static void
+letters(int col, int nrow)
+{
+	char buf[8];
+	int i;
+
+	reset(col, nrow);
+	for (i = 0; i < nrow; i++) {
+		snprintf(buf, sizeof(buf), "%s%c", i ? "\r\n" : "", 'a' + i);
+		feed(buf);
+	}
+}
+
+/* printing and the cursor */
+/* scrolling */
+/* erasing, inserting, deleting */
+/* wide characters */
+/* modes */
+/* reports */
+/* string sequences */
+/* the parser */
+TEST(basic_csi_overlong)
+{
+	char buf[4096];
+	int i;
+
+	reset(20, 3);
+	/* longer than the buffer: given up at some point, then text again */
+	buf[0] = '\033';
+	buf[1] = '[';
+	memset(buf + 2, '1', sizeof(buf) - 3);
+	buf[sizeof(buf) - 1] = '\0';
+	feed(buf);
+	CHECK(csiescseq.len < sizeof(csiescseq.buf));
+	feed("\030\033[H\033[2Jok");
+	CHECK_STR(row(0), "ok");
+
+	/* an attribute with two colors and an underline color: 19 arguments */
+	reset(20, 3);
+	feed("\033[0;1;3;4;38;2;1;2;3;48;2;4;5;6;58;2;7;8;9mX");
+	CHECK_INT(cell(0, 0)->mode, ATTR_BOLD | ATTR_ITALIC | ATTR_UNDERLINE);
+	CHECK_INT(cell(0, 0)->fg, TRUECOLOR(1, 2, 3));
+	CHECK_INT(cell(0, 0)->bg, TRUECOLOR(4, 5, 6));
+
+	/*
+	 * more arguments than there is room for: those that fit count,
+	 * nothing of the sequence is printed
+	 */
+	reset(20, 3);
+	strcpy(buf, "\033[4;");
+	for (i = 0; i < 100; i++)
+		strcat(buf, "1;");
+	strcat(buf, "3mX");
+	feed(buf);
+	CHECK_INT(csiescseq.narg, ESC_ARG_SIZ);
+	CHECK_STR(row(0), "X");
+	CHECK_INT(cell(0, 0)->mode, ATTR_BOLD | ATTR_UNDERLINE);
+	reset(20, 5);
+	strcpy(buf, "\033[3;");
+	for (i = 0; i < 100; i++)
+		strcat(buf, "7;");
+	strcat(buf, "9HX");
+	feed(buf);
+	CHECK_INT(cell(6, 2)->u, 'X');
+}
+
+/* UTF-8 */
+/* selection */
+/* resize */
+/* drawing */
+/* the program of the terminal */
+/* robustness */
+static uint t_seed;
+
+static uint
+t_rand(void)
+{
+	t_seed = t_seed * 1103515245u + 12345u;
+	return t_seed >> 8;
+}
+
+/* random bytes that look like what programs send, and worse */
+static size_t
+randominput(char *buf, size_t siz)
+{
+	static const char *text[] = {
+		"a", "Z", " ", "\344\270\255", "\314\201", "\357\270\217",
+		"\342\232\240", "\360\237\221\215", "\360\237\217\275",
+		"\342\200\215", "\360\237\207\251", "\342\203\243", "1",
+		"\r", "\n", "\b", "\t", "\033", "\030", "\a", "\016", "\017",
+		"\377", "\302", "\033[", "\033]", "\033P", "\033\\", "\033(0",
+		"\033c", "\0337", "\0338", "\033M", "\033D", "\033E", "\033H",
+		"\033#8", "\033[?", ";", ":", "?",
+	};
+	static const char final[] = "@ABCDEFGHIJKLMPSTXZ`abcdefghilmnrsu q";
+	size_t len = 0;
+	int n;
+
+	while (len + 64 < siz) {
+		switch (t_rand() % 8) {
+		case 0: case 1: case 2:
+			len += sprintf(buf + len, "%s", text[t_rand() % LEN(text)]);
+			break;
+		case 3: case 4: case 5:
+			len += sprintf(buf + len, "\033[%s",
+			               (t_rand() % 4) ? "" : "?");
+			for (n = t_rand() % 4; n > 0; n--)
+				len += sprintf(buf + len, "%d%c",
+				               (t_rand() % 3) ? t_rand() % 50
+				                              : t_rand() % 100000,
+				               (t_rand() % 5) ? ';' : ':');
+			if (t_rand() % 6)
+				len += sprintf(buf + len, "%d", t_rand() % 2100);
+			buf[len++] = final[t_rand() % (sizeof(final) - 1)];
+			break;
+		case 6:
+			buf[len++] = t_rand() % 256;
+			break;
+		case 7:
+			len += sprintf(buf + len, "\033]%d;%d;x\a",
+			               t_rand() % 120, t_rand() % 300);
+			break;
+		}
+	}
+	return len;
+}
+
+/* found by these tests */

@@ -33,7 +33,7 @@
 #define UTF_INVALID   0xFFFD
 #define UTF_SIZ       4
 #define ESC_BUF_SIZ   (128*UTF_SIZ)
-#define ESC_ARG_SIZ   16
+#define ESC_ARG_SIZ   32
 #define STR_BUF_SIZ   ESC_BUF_SIZ
 #define STR_BUF_MAX   (1024*1024) /* upper bound for STR sequences */
 #define STR_ARG_SIZ   ESC_ARG_SIZ
@@ -1215,7 +1215,13 @@ csiparse(void)
 		 * a colon starts a sub-parameter of the argument before
 		 * it, as in the colors of SGR ("38:2::r:g:b")
 		 */
-		if ((*p != ';' && *p != ':') || csiescseq.narg == ESC_ARG_SIZ)
+		if (csiescseq.narg == ESC_ARG_SIZ) {
+			/* no room for more: the sequence counts without them */
+			while (BETWEEN(*p, 0x30, 0x3f))
+				p++;
+			break;
+		}
+		if (*p != ';' && *p != ':')
 			break;
 		if (*p == ':')
 			csiescseq.sub |= 1u << csiescseq.narg;
