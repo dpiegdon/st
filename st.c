@@ -564,7 +564,8 @@ selsnap(int *x, int *y, int direction)
 		 * beginning of a line.
 		 */
 		prevgp = &term.line[*y][*x];
-		prevdelim = ISDELIM(prevgp->u);
+		/* the blank of an early wrap is no part of the text */
+		prevdelim = !(prevgp->mode & ATTR_WRAPPAD) && ISDELIM(prevgp->u);
 		for (;;) {
 			newx = *x + direction;
 			newy = *y;
@@ -579,10 +580,16 @@ selsnap(int *x, int *y, int direction)
 					break;
 			}
 
+			gp = &term.line[newy][newx];
+			if (gp->mode & ATTR_WRAPPAD) {
+				/* step over it: the word goes on in the next row */
+				*x = newx;
+				*y = newy;
+				continue;
+			}
 			if (newx >= tlinelen(newy))
 				break;
 
-			gp = &term.line[newy][newx];
 			delim = ISDELIM(gp->u);
 			if (!(gp->mode & ATTR_WDUMMY) && (delim != prevdelim
 					|| (delim && gp->u != prevgp->u)))

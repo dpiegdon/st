@@ -206,6 +206,34 @@ randominput(char *buf, size_t siz)
 }
 
 /* found by these tests */
+TEST(basic_word_snap_crosses_wrap_pad)
+{
+	char *s;
+
+	/* the word continues behind the blank left by an early wrap */
+	reset(10, 4);
+	feed("x abcdefg\344\270\255hi z");
+	CHECK(cell(9, 0)->mode & ATTR_WRAPPAD);
+	CHECK_STR(row(1), "\344\270\255hi z");
+	selstart(3, 1, SNAP_WORD);
+	selextend(3, 1, SEL_REGULAR, 1);
+	s = getsel();
+	CHECK_STR(s, "abcdefg\344\270\255hi");
+	free(s);
+	selstart(4, 0, SNAP_WORD);
+	selextend(4, 0, SEL_REGULAR, 1);
+	s = getsel();
+	CHECK_STR(s, "abcdefg\344\270\255hi");
+	free(s);
+
+	/* the pad itself belongs to the word around it */
+	selstart(9, 0, SNAP_WORD);
+	selextend(9, 0, SEL_REGULAR, 1);
+	s = getsel();
+	CHECK_STR(s, "abcdefg\344\270\255hi");
+	free(s);
+}
+
 TEST(basic_wide_character_in_one_column)
 {
 	/* no room for two cells: it must not claim them */
