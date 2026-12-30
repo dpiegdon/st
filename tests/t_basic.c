@@ -186,3 +186,11 @@ randominput(char *buf, size_t siz)
 }
 
 /* found by these tests */
+TEST(basic_wide_over_first_half_of_attributed_wide)
+{
+	/* the wide character at 1-2 is bold: its second half must go too */
+	reset(10, 3);
+	feed("a\033[1m\344\270\255\033[0m\r\346\226\207");
+	CHECK_STR(row(0), "\346\226\207");
+	CHECK(widecellsok());
+}
