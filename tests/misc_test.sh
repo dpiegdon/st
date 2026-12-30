@@ -45,6 +45,8 @@ done
 for flag in '-pie' '-z,relro' '-z,now'; do
 	check "c_a33d15e_link_flag_$flag" has "$ld" "$flag"
 done
+# plain "make" leaves a stripped binary: no symbols, no debug information
+check build_binary_is_stripped has "$ld" ' -s\( \|$\)'
 # flags from the environment come last, so they win
 cc=$(CFLAGS=-O0 make -C $top -n -B -e st.o 2>/dev/null)
 check c_a33d15e_environment_cflags_take_precedence \
