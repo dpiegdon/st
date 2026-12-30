@@ -822,6 +822,7 @@ int
 ttynew(const char *line, char *cmd, const char *out, char **args)
 {
 	int m, s;
+	sigset_t chld, old;
 
 	if (out) {
 		term.mode |= MODE_PRINT;
@@ -846,11 +847,20 @@ ttynew(const char *line, char *cmd, const char *out, char **args)
 	if (openpty(&m, &s, NULL, NULL, NULL) < 0)
 		die("openpty failed: %s\n", strerror(errno));
 
+	/*
+	 * The child may be gone before pid is known and the handler is
+	 * set: its SIGCHLD has to wait until then.
+	 */
+	sigemptyset(&chld);
+	sigaddset(&chld, SIGCHLD);
+	sigprocmask(SIG_BLOCK, &chld, &old);
+
 	switch (pid = fork()) {
 	case -1:
 		die("fork failed: %s\n", strerror(errno));
 		break;
 	case 0:
+		sigprocmask(SIG_SETMASK, &old, NULL);
 		close(iofd);
 		close(m);
 		setsid(); /* create a new process group */
@@ -875,6 +885,7 @@ ttynew(const char *line, char *cmd, const char *out, char **args)
 		close(s);
 		cmdfd = m;
 		signal(SIGCHLD, sigchld);
+		sigprocmask(SIG_SETMASK, &old, NULL);
 		break;
 	}
 	return cmdfd;

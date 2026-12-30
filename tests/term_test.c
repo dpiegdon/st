@@ -8,9 +8,27 @@
 #include <fcntl.h>
 #include <locale.h>
 #include <time.h>
+#include <unistd.h>
 
+/* lets a test hold st up where it closes a file, see t_close() */
+static int t_close(int);
+#define close(fd) t_close(fd)
 #include "st.c"
+#undef close
 #include "t.h"
+
+static pid_t t_closeslow;       /* the process whose close() takes long */
+
+static int
+t_close(int fd)
+{
+	struct timespec ts = { 0, 300 * 1000 * 1000 };
+
+	if (t_closeslow && t_closeslow == getpid())
+		while (nanosleep(&ts, &ts) < 0 && errno == EINTR)
+			;
+	return close(fd);
+}
 
 /* what config.h provides for st.c */
 char *utmp = NULL;

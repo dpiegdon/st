@@ -535,6 +535,62 @@ TEST(tty_child_exit_ends_st)
 	CHECK_EXIT(statusof(runchild), 1);
 }
 
+/*
+ * The child can be gone before ttynew is done: st is slow here between
+ * the fork and the place where it used to start listening for SIGCHLD.
+ */
+static void
+runquickchild(void)
+{
+	char *args[] = { "/bin/sh", "-c", (char *)lastwords, NULL };
+	struct timespec ts = { 2, 0 };
+
+	t_closeslow = getpid();
+	ttynew(NULL, "/bin/sh", NULL, args);
+	t_closeslow = 0;
+	while (nanosleep(&ts, &ts) < 0 && errno == EINTR)
+		;
+}
+
+TEST(tty_child_that_ends_at_once_ends_st)
+{
+	reset(10, 3);
+	lastwords = "exit 0";
+	CHECK_EXIT(statusof(runquickchild), 0);
+	lastwords = "exit 3";
+	CHECK_EXIT(statusof(runquickchild), 1);
+}
+
+/*
+ * What st does with signals around the fork is not left to the child.
+ * Not a shell as the child: it may clear the mask itself.
+ */
+TEST(tty_child_has_no_blocked_signals)
+{
+	char *args[] = { "grep", "SigBlk:", "/proc/self/status", NULL };
+	const char *r;
+	sigset_t set;
+	int found;
+
+	sigprocmask(SIG_BLOCK, NULL, &set);
+	if (sigismember(&set, SIGCHLD))
+		SKIP("SIGCHLD is blocked for the tests themselves");
+	reset(80, 24);
+	ttysaved = cmdfd;
+	alarm(30);
+	ttynew(NULL, "/bin/sh", NULL, args);
+	signal(SIGCHLD, SIG_DFL);
+	found = ttywait("SigBlk:");
+	ttyfinish();
+	if (!found)
+		SKIP("no /proc/self/status");
+	/* the mask in hex, SIGCHLD is bit SIGCHLD - 1 */
+	r = row(0) + 7;
+	CHECK_INT(strtoull(r, NULL, 16) & (1ULL << (SIGCHLD - 1)), 0);
+	sigprocmask(SIG_BLOCK, NULL, &set);
+	CHECK(!sigismember(&set, SIGCHLD));
+}
+
 /* SIGCHLD of another process, e.g. of iso14755_cmd */
 TEST(tty_exit_of_another_child_is_ignored)
 {
