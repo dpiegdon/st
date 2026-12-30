@@ -575,6 +575,15 @@ selnotify(XEvent *e)
 			return;
 		}
 
+		/*
+		 * No such property: it was read and deleted already, for
+		 * the PropertyNotify of a transfer in pieces that never
+		 * came to its end. Nothing to paste, and not the empty
+		 * property that ends such a transfer.
+		 */
+		if (type == None)
+			return;
+
 		if (e->type == PropertyNotify && nitems == 0 && rem == 0) {
 			/*
 			 * If there is some PropertyNotify with no data, then

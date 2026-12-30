@@ -741,3 +741,99 @@ TEST(x_input_method_follows_cursor)
 	CHECK_INT(xw.ime.spot.y, borderpx + win.ch);
 	CHECK_INT(nxerror, 0);
 }
+/*
+ * Broken transfers: st goes on listening for the next piece of one that
+ * never ends, and so sees the property of the next paste twice.
+ */
+
+/* the owner dies after three chunks, a new one takes over */
+static int
+brokenpaste(Peer *p, const char *data, size_t len, size_t chunk)
+{
+	if (!peeropen(p))
+		return 0;
+	clear();
+	gotreset();
+	peerown(p, XA_PRIMARY, data, len, chunk);
+	selpaste(NULL);
+	transfer(p, 3);
+	CHECK_INT(p->nchunks, 3);
+	peerclose(p);
+	ststep(1000);
+	return 1;
+}
+
+TEST(x_incr_paste_owner_disappears)
+{
+	Peer p;
+	size_t chunk = 1000;
+	char *data = pattern(10 * chunk);
+	char *want = typed(data, 3 * chunk, "", "");
+
+	if (!brokenpaste(&p, data, 10 * chunk, chunk))
+		SKIP("no second connection to the X server");
+	/* what arrived was typed, once */
+	CHECK_MEM(got, ngot, want, 3 * chunk);
+
+	/* the next paste works */
+	gotreset();
+	xsetsel(xstrdup("next\n"));
+	selpaste(NULL);
+	pump();
+	drain();
+	CHECK_STR(got, "next\r");
+	free(data);
+	free(want);
+	pasteend(&p);
+}
+
+TEST(x_bracketed_paste_after_broken_transfer)
+{
+	Peer p;
+	char *data = pattern(10000);
+
+	if (!brokenpaste(&p, data, 10000, 1000))
+		SKIP("no second connection to the X server");
+	gotreset();
+	test_feed("\033[?2004h");
+	xsetsel(xstrdup("next"));
+	selpaste(NULL);
+	pump();
+	drain();
+	CHECK_STR(got, "\033[200~next\033[201~");
+	free(data);
+	pasteend(&p);
+}
+
+TEST(x_incr_paste_after_broken_transfer)
+{
+	Peer p;
+	size_t len = 10000, chunk = 1000;
+	char *data = pattern(len);
+	char *want = typed(data, len, "", "");
+	int i;
+
+	if (!brokenpaste(&p, data, len, chunk))
+		SKIP("no second connection to the X server");
+	gotreset();
+	if (!peeropen(&p))
+		SKIP("no second connection to the X server");
+	peerown(&p, XA_PRIMARY, data, len, chunk);
+	selpaste(NULL);
+	/*
+	 * An owner that is quick to answer the first event st handles, as
+	 * one in another process can be.
+	 */
+	for (i = 0; i < 100 && p.state == PEER_IDLE; i++) {
+		XSync(xw.dpy, False);
+		peerstep(&p);
+	}
+	ststep(1);
+	peerstep(&p);
+	transfer(&p, INT_MAX);
+	CHECK_INT(p.state, PEER_DONE);
+	CHECK_MEM(got, ngot, want, len);
+	free(data);
+	free(want);
+	pasteend(&p);
+}
