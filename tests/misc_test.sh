@@ -39,7 +39,8 @@ top=..
 # a33d15e build with optimisation and hardening flags
 cc=$(make -C $top -n -B st.o 2>/dev/null)
 ld=$(make -C $top -n -B st 2>/dev/null | grep -e '-o st')
-for flag in '-O3' '-D_FORTIFY_SOURCE=2' '-fstack-protector-strong' '-fPIE'; do
+for flag in '-O3' '-D_FORTIFY_SOURCE=2' '-fstack-protector-strong' '-fPIE' \
+	'-Wall' '-Wextra' '-Wformat=2'; do
 	check "c_a33d15e_compile_flag_$flag" has "$cc" " $flag\\( \\|\$\\)"
 done
 for flag in '-pie' '-z,relro' '-z,now'; do
@@ -56,6 +57,20 @@ check c_a33d15e_user_cflags_take_precedence test \
 	"$(printf '%s\n' "$cc" | grep -o -e ' -O[0-9a-z]*' | tail -n 1)" = ' -O0'
 check c_a33d15e_user_cflags_keep_hardening \
 	has "$cc" '-fstack-protector-strong.* -O0'
+
+# the real build has no warnings
+dir=$(mktemp -d)
+(cd $top && cp st.c x.c st.h win.h arg.h emoji.h config.def.h config.mk \
+	Makefile "$dir"/)
+if (cd "$dir" && make CFLAGS='-O3 -Werror' >build.log 2>&1) &&
+   ! grep -q -e 'warning:' "$dir"/build.log; then
+	ok build_has_no_warnings
+else
+	notok build_has_no_warnings
+	grep -e 'error:' -e 'warning:' "$dir"/build.log | head -n 10 |
+		sed 's/^/# /'
+fi
+rm -rf "$dir"
 
 # 9458070 ignore build artifacts
 if git -C $top rev-parse --git-dir >/dev/null 2>&1; then

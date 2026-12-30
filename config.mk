@@ -29,11 +29,20 @@ STCPPFLAGS = -DVERSION=\"$(VERSION)\" -D_XOPEN_SOURCE=600
 # It has to be CFLAGS: make's own default for it is -O1, and as the last
 # flag that would win over any -O in front of it.
 CFLAGS = -O3
+# warnings: the build is free of them, tests/misc_test.sh builds with
+# -Werror. Not on: what the code and config.h do on purpose all over
+# (handlers that ignore their argument, tables without every field).
+WARNCFLAGS = -Wall -Wextra -Wformat=2 -Wvla -Wstrict-prototypes \
+	-Wmissing-prototypes -Wold-style-definition -Wpointer-arith \
+	-Wcast-qual -Wcast-align -Wundef -Wnull-dereference -Wlogical-op \
+	-Wduplicated-cond -Wduplicated-branches -Walloca -Wtrampolines \
+	-Wno-unused-parameter -Wno-unused-function -Wno-sign-compare \
+	-Wno-type-limits -Wno-missing-field-initializers
 # hardening: a terminal parses untrusted input all day
 HARDENCPPFLAGS = -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2
 HARDENCFLAGS = -fstack-protector-strong -fPIE
 HARDENLDFLAGS = -pie -Wl,-z,relro,-z,now
-STCFLAGS = $(INCS) $(STCPPFLAGS) $(HARDENCPPFLAGS) $(CPPFLAGS) $(HARDENCFLAGS) $(CFLAGS)
+STCFLAGS = $(INCS) $(STCPPFLAGS) $(HARDENCPPFLAGS) $(CPPFLAGS) $(WARNCFLAGS) $(HARDENCFLAGS) $(CFLAGS)
 # -s: strip the binary
 STLDFLAGS = $(LIBS) $(HARDENLDFLAGS) -s $(LDFLAGS)
 

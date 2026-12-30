@@ -89,7 +89,7 @@ typedef union {
 	const char *s;
 } Arg;
 
-void die(const char *, ...);
+_Noreturn void die(const char *, ...);
 void redraw(void);
 void draw(void);
 
