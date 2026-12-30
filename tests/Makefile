@@ -1,0 +1,63 @@
+# st test suite
+# See README in this directory. Run with: make -C tests
+.POSIX:
+
+include ../config.mk
+
+# sanitizers turn out-of-bounds reads and undefined behaviour into
+# failures; "make SAN=" builds without them
+SAN = -fsanitize=address,undefined -fno-sanitize-recover=undefined
+TCFLAGS = -g -O1 -Wall -Wno-unused-function -Wno-maybe-uninitialized $(SAN) $(INCS) $(STCPPFLAGS) $(CPPFLAGS)
+TENV = ASAN_OPTIONS=detect_leaks=0 LC_ALL=C.UTF-8
+
+B = build
+SRC = ../st.c ../st.h ../win.h ../x.c ../arg.h ../emoji.h ../config.def.h
+TERMSRC = term_test.c t.h t_commits.c t_color.c t_basic.c
+XSRC = x_test.c x_basic.c t.h st_access.c
+
+check: check-term check-x check-misc
+
+# The sources are copied so that the tests always build against
+# config.def.h, whatever config.h the user has.
+$(B)/.src: $(SRC)
+	mkdir -p $(B)
+	cp $(SRC) $(B)/
+	cp ../config.def.h $(B)/config.h
+	touch $@
+
+$(B)/term_test: $(B)/.src $(TERMSRC)
+	$(CC) $(TCFLAGS) -I$(B) -o $@ term_test.c
+
+$(B)/x_test: $(B)/.src $(XSRC)
+	cat $(B)/st.c st_access.c > $(B)/st_x.c
+	$(CC) $(TCFLAGS) -I$(B) -I. -o $@ x_test.c $(B)/st_x.c $(LIBS)
+
+# T=substring runs only the tests whose name contains it
+check-term: $(B)/term_test
+	@$(TENV) $(B)/term_test "$(T)" $(B)/term_test.log || \
+		{ echo "--- from $(B)/term_test.log"; \
+		  grep -E 'ERROR: AddressSanitizer|runtime error' \
+			$(B)/term_test.log | head -n 5; \
+		  tail -n 15 $(B)/term_test.log; exit 1; }
+
+# needs an X server: a private Xvfb, or the one named by ST_TEST_DISPLAY
+check-x: $(B)/x_test
+	@if [ -n "$$ST_TEST_DISPLAY" ]; then \
+		DISPLAY="$$ST_TEST_DISPLAY" $(TENV) \
+			$(B)/x_test "$(T)" $(B)/x_test.log; \
+	elif command -v xvfb-run >/dev/null 2>&1; then \
+		$(TENV) xvfb-run -a $(B)/x_test "$(T)" $(B)/x_test.log; \
+	else \
+		echo "SKIP x_test: no xvfb-run (or set ST_TEST_DISPLAY)"; \
+	fi || { echo "--- from $(B)/x_test.log"; \
+		grep -E 'ERROR: AddressSanitizer|runtime error' \
+			$(B)/x_test.log | head -n 5; \
+		tail -n 15 $(B)/x_test.log; exit 1; }
+
+check-misc:
+	sh misc_test.sh
+
+clean:
+	rm -rf $(B)
+
+.PHONY: check check-term check-x check-misc clean
