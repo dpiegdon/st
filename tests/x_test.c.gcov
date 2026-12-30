@@ -1,0 +1,861 @@
+        -:    0:Source:x_test.c
+        -:    0:Graph:build/x_test-x_test.gcno
+        -:    0:Data:build/x_test-x_test.gcda
+        -:    0:Runs:1
+        -:    1:/* See LICENSE file for copyright and license details. */
+        -:    2:/*
+        -:    3: * Tests of the window side (x.c): they need an X server, see Makefile.
+        -:    4: * x.c is included, so its static functions and state are in reach; the
+        -:    5: * terminal is the real st.c with the accessors of st_access.c.
+        -:    6: */
+        -:    7:#include <fcntl.h>
+        -:    8:
+        -:    9:#define main st_main
+        -:   10:#include "x.c"
+        -:   11:#undef main
+        -:   12:
+        -:   13:#include "t.h"
+        -:   14:
+        -:   15:void test_setcmdfd(int);
+        -:   16:void test_feed(const char *);
+        -:   17:Line test_line(int);
+        -:   18:void test_draw(void);
+        -:   19:int test_cols(void);
+        -:   20:int test_rows(void);
+        -:   21:int test_cursorx(void);
+        -:   22:
+        -:   23:static int ttyrd = -1;
+        -:   24:static int nxerror;     /* X errors seen */
+        -:   25:
+        -:   26:/* count the errors, then let st deal with them */
+        -:   27:static int
+        2:   28:t_xerror(Display *dpy, XErrorEvent *ev)
+        -:   29:{
+        2:   30:	nxerror++;
+        2:   31:	return xerror(dpy, ev);
+        -:   32:}
+        -:   33:
+        -:   34:/* everything written to the tty since the last call */
+        -:   35:static const char *
+     1328:   36:ttyout(size_t *len)
+        -:   37:{
+     1328:   38:	static char buf[65536];
+     1328:   39:	ssize_t n;
+     1328:   40:	size_t l = 0;
+        -:   41:
+     1730:   42:	while ((n = read(ttyrd, buf + l, sizeof(buf) - 1 - l)) > 0)
+      402:   43:		l += n;
+     1328:   44:	buf[l] = '\0';
+     1328:   45:	if (len)
+     1231:   46:		*len = l;
+     1328:   47:	return buf;
+        -:   48:}
+        -:   49:
+        -:   50:static void
+        1:   51:setup(void)
+        -:   52:{
+        1:   53:	int p[2];
+        -:   54:
+        1:   55:	if (pipe(p) < 0)
+    #####:   56:		die("pipe: %s\n", strerror(errno));
+        1:   57:	ttyrd = p[0];
+        1:   58:	fcntl(ttyrd, F_SETFL, O_NONBLOCK);
+        1:   59:	test_setcmdfd(p[1]);
+        -:   60:
+        -:   61:	/* as main() does */
+        1:   62:	xw.l = xw.t = 0;
+        1:   63:	xw.isfixed = False;
+        1:   64:	xsetcursor(cursorstyle);
+        1:   65:	opt_title = "st test";
+        1:   66:	XSetLocaleModifiers("");
+        1:   67:	tnew(cols, rows);
+        1:   68:	xinit(cols, rows);
+        1:   69:	selinit();
+        1:   70:	cresize(0, 0);
+        1:   71:	XSync(xw.dpy, False);
+        -:   72:	/* st draws only once it was told that the window is visible */
+        1:   73:	win.mode |= MODE_VISIBLE;
+        1:   74:	XSetErrorHandler(t_xerror);
+        1:   75:}
+        -:   76:
+        -:   77:/* a clean screen */
+        -:   78:static void
+       60:   79:clear(void)
+        -:   80:{
+       60:   81:	test_feed("\033c");
+       60:   82:	win.mode &= ~MODE_BRCKTPASTE;
+       60:   83:	ttyout(NULL);
+       60:   84:}
+        -:   85:
+        -:   86:/* give st a selection as the X server would deliver it */
+        -:   87:static void
+        3:   88:paste(const char *data, size_t len)
+        -:   89:{
+        3:   90:	Atom prop = XInternAtom(xw.dpy, "ST_TEST_SELECTION", False);
+        3:   91:	XEvent e = { 0 };
+        -:   92:
+        3:   93:	XChangeProperty(xw.dpy, xw.win, prop, xsel.xtarget, 8,
+        -:   94:			PropModeReplace, (const uchar *)data, len);
+        3:   95:	e.type = SelectionNotify;
+        3:   96:	e.xselection.property = prop;
+        3:   97:	selnotify(&e);
+        3:   98:}
+        -:   99:
+        -:  100:static int
+        3:  101:fontiscolor(XftFont *f)
+        -:  102:{
+        3:  103:	FcBool color = FcFalse;
+        -:  104:
+        3:  105:	return FcPatternGetBool(f->pattern, FC_COLOR, 0, &color)
+        3:  106:			== FcResultMatch && color;
+        -:  107:}
+        -:  108:
+        -:  109:/* is there a font, color or not, that has the rune? */
+        -:  110:static int
+        3:  111:havefont(Rune u, int color)
+        -:  112:{
+        3:  113:	FcPattern *pat = FcPatternCreate();
+        3:  114:	FcObjectSet *os = FcObjectSetBuild(FC_FAMILY, NULL);
+        3:  115:	FcCharSet *cs = FcCharSetCreate();
+        3:  116:	FcFontSet *fs;
+        3:  117:	int n;
+        -:  118:
+        3:  119:	FcCharSetAddChar(cs, u);
+        3:  120:	FcPatternAddCharSet(pat, FC_CHARSET, cs);
+        3:  121:	FcPatternAddBool(pat, FC_COLOR, color ? FcTrue : FcFalse);
+        3:  122:	FcPatternAddBool(pat, FC_SCALABLE, FcTrue);
+        3:  123:	fs = FcFontList(NULL, pat, os);
+        3:  124:	n = fs ? fs->nfont : 0;
+        3:  125:	if (fs)
+        3:  126:		FcFontSetDestroy(fs);
+        3:  127:	FcCharSetDestroy(cs);
+        3:  128:	FcObjectSetDestroy(os);
+        3:  129:	FcPatternDestroy(pat);
+        3:  130:	return n > 0;
+        -:  131:}
+        -:  132:
+        -:  133:/* e898d50 [PATCH] Add different cursor styles */
+        2:  134:TEST(c_e898d50_cursor_styles)
+        -:  135:{
+        1:  136:	int i;
+        -:  137:
+        9:  138:	for (i = 1; i <= 8; i++) {
+       8*:  139:		CHECK_INT(xsetcursor(i), 0);
+       8*:  140:		CHECK_INT(win.cursor, i);
+       8*:  141:		CHECK_INT(cursorblinks, i % 2);
+        -:  142:	}
+       1*:  143:	CHECK_INT(xsetcursor(9), 1);
+       1*:  144:	CHECK_INT(xsetcursor(-1), 1);
+       1*:  145:	CHECK_INT(win.cursor, 8);
+        1:  146:	xsetcursor(cursorstyle);
+        1:  147:}
+------------------
+c_e898d50_cursor_styles:
+        1:  134:TEST(c_e898d50_cursor_styles)
+        -:  135:{
+        1:  136:	int i;
+        -:  137:
+        9:  138:	for (i = 1; i <= 8; i++) {
+       8*:  139:		CHECK_INT(xsetcursor(i), 0);
+       8*:  140:		CHECK_INT(win.cursor, i);
+       8*:  141:		CHECK_INT(cursorblinks, i % 2);
+        -:  142:	}
+       1*:  143:	CHECK_INT(xsetcursor(9), 1);
+       1*:  144:	CHECK_INT(xsetcursor(-1), 1);
+       1*:  145:	CHECK_INT(win.cursor, 8);
+        1:  146:	xsetcursor(cursorstyle);
+        1:  147:}
+------------------
+t_reg_c_e898d50_cursor_styles:
+        1:  134:TEST(c_e898d50_cursor_styles)
+------------------
+        -:  148:
+        2:  149:TEST(c_e898d50_every_cursor_style_draws)
+        -:  150:{
+        1:  151:	int i, blink;
+        -:  152:
+        1:  153:	clear();
+        1:  154:	test_feed("cursor \344\270\255");
+        4:  155:	for (blink = 0; blink < 2; blink++) {
+       18:  156:		for (i = 1; i <= 8; i++) {
+       16:  157:			xsetcursor(i);
+       16:  158:			MODBIT(win.mode, blink, MODE_BLINK);
+       16:  159:			test_draw();
+       16:  160:			MODBIT(win.mode, 1, MODE_FOCUSED);
+       16:  161:			test_draw();
+       16:  162:			MODBIT(win.mode, 0, MODE_FOCUSED);
+        -:  163:		}
+        -:  164:	}
+        1:  165:	MODBIT(win.mode, 0, MODE_BLINK);
+        1:  166:	xsetcursor(cursorstyle);
+        1:  167:	XSync(xw.dpy, False);
+        1:  168:	CHECK(1);
+        1:  169:}
+------------------
+c_e898d50_every_cursor_style_draws:
+        1:  149:TEST(c_e898d50_every_cursor_style_draws)
+        -:  150:{
+        1:  151:	int i, blink;
+        -:  152:
+        1:  153:	clear();
+        1:  154:	test_feed("cursor \344\270\255");
+        4:  155:	for (blink = 0; blink < 2; blink++) {
+       18:  156:		for (i = 1; i <= 8; i++) {
+       16:  157:			xsetcursor(i);
+       16:  158:			MODBIT(win.mode, blink, MODE_BLINK);
+       16:  159:			test_draw();
+       16:  160:			MODBIT(win.mode, 1, MODE_FOCUSED);
+       16:  161:			test_draw();
+       16:  162:			MODBIT(win.mode, 0, MODE_FOCUSED);
+        -:  163:		}
+        -:  164:	}
+        1:  165:	MODBIT(win.mode, 0, MODE_BLINK);
+        1:  166:	xsetcursor(cursorstyle);
+        1:  167:	XSync(xw.dpy, False);
+        1:  168:	CHECK(1);
+        1:  169:}
+------------------
+t_reg_c_e898d50_every_cursor_style_draws:
+        1:  149:TEST(c_e898d50_every_cursor_style_draws)
+------------------
+        -:  170:
+        -:  171:/* 4511953 DECSCUSR 0 and RIS reset the cursor to the configured style */
+        2:  172:TEST(c_4511953_cursor_0_is_configured_style)
+        -:  173:{
+        1:  174:	xsetcursor(4);
+       1*:  175:	CHECK_INT(win.cursor, 4);
+       1*:  176:	CHECK_INT(xsetcursor(0), 0);
+       1*:  177:	CHECK_INT(win.cursor, cursorstyle);
+        -:  178:
+        -:  179:	/* through the terminal */
+        1:  180:	test_feed("\033[6 q");
+       1*:  181:	CHECK_INT(win.cursor, 6);
+        1:  182:	test_feed("\033[0 q");
+       1*:  183:	CHECK_INT(win.cursor, cursorstyle);
+        1:  184:	test_feed("\033[3 q\033c");
+       1*:  185:	CHECK_INT(win.cursor, cursorstyle);
+        1:  186:}
+------------------
+c_4511953_cursor_0_is_configured_style:
+        1:  172:TEST(c_4511953_cursor_0_is_configured_style)
+        -:  173:{
+        1:  174:	xsetcursor(4);
+       1*:  175:	CHECK_INT(win.cursor, 4);
+       1*:  176:	CHECK_INT(xsetcursor(0), 0);
+       1*:  177:	CHECK_INT(win.cursor, cursorstyle);
+        -:  178:
+        -:  179:	/* through the terminal */
+        1:  180:	test_feed("\033[6 q");
+       1*:  181:	CHECK_INT(win.cursor, 6);
+        1:  182:	test_feed("\033[0 q");
+       1*:  183:	CHECK_INT(win.cursor, cursorstyle);
+        1:  184:	test_feed("\033[3 q\033c");
+       1*:  185:	CHECK_INT(win.cursor, cursorstyle);
+        1:  186:}
+------------------
+t_reg_c_4511953_cursor_0_is_configured_style:
+        1:  172:TEST(c_4511953_cursor_0_is_configured_style)
+------------------
+        -:  187:
+        -:  188:/* dee2850 strip control characters from pasted selections */
+        2:  189:TEST(c_dee2850_paste_drops_control_characters)
+        -:  190:{
+        1:  191:	static const char in[] = "a\033[201~b\ac\td\ne\177f\0g\rh\033]0;x\a";
+        -:  192:	/* TAB and line endings stay, a newline arrives as the return key */
+        1:  193:	static const char want[] = "a[201~bc\td\refg\rh]0;x";
+        1:  194:	size_t len;
+        1:  195:	const char *out;
+        -:  196:
+        1:  197:	clear();
+        1:  198:	paste(in, sizeof(in) - 1);
+        1:  199:	out = ttyout(&len);
+       1*:  200:	CHECK_MEM(out, len, want, sizeof(want) - 1);
+        1:  201:}
+------------------
+c_dee2850_paste_drops_control_characters:
+        1:  189:TEST(c_dee2850_paste_drops_control_characters)
+        -:  190:{
+        1:  191:	static const char in[] = "a\033[201~b\ac\td\ne\177f\0g\rh\033]0;x\a";
+        -:  192:	/* TAB and line endings stay, a newline arrives as the return key */
+        1:  193:	static const char want[] = "a[201~bc\td\refg\rh]0;x";
+        1:  194:	size_t len;
+        1:  195:	const char *out;
+        -:  196:
+        1:  197:	clear();
+        1:  198:	paste(in, sizeof(in) - 1);
+        1:  199:	out = ttyout(&len);
+       1*:  200:	CHECK_MEM(out, len, want, sizeof(want) - 1);
+        1:  201:}
+------------------
+t_reg_c_dee2850_paste_drops_control_characters:
+        1:  189:TEST(c_dee2850_paste_drops_control_characters)
+------------------
+        -:  202:
+        2:  203:TEST(c_dee2850_bracketed_paste_cannot_be_ended_early)
+        -:  204:{
+        1:  205:	static const char in[] = "safe\033[201~rm -rf\n";
+        1:  206:	size_t len;
+        1:  207:	const char *out;
+        -:  208:
+        1:  209:	clear();
+        1:  210:	win.mode |= MODE_BRCKTPASTE;
+        1:  211:	paste(in, sizeof(in) - 1);
+        1:  212:	out = ttyout(&len);
+       1*:  213:	CHECK_STR(out, "\033[200~safe[201~rm -rf\r\033[201~");
+        1:  214:	win.mode &= ~MODE_BRCKTPASTE;
+        1:  215:}
+------------------
+c_dee2850_bracketed_paste_cannot_be_ended_early:
+        1:  203:TEST(c_dee2850_bracketed_paste_cannot_be_ended_early)
+        -:  204:{
+        1:  205:	static const char in[] = "safe\033[201~rm -rf\n";
+        1:  206:	size_t len;
+        1:  207:	const char *out;
+        -:  208:
+        1:  209:	clear();
+        1:  210:	win.mode |= MODE_BRCKTPASTE;
+        1:  211:	paste(in, sizeof(in) - 1);
+        1:  212:	out = ttyout(&len);
+       1*:  213:	CHECK_STR(out, "\033[200~safe[201~rm -rf\r\033[201~");
+        1:  214:	win.mode &= ~MODE_BRCKTPASTE;
+        1:  215:}
+------------------
+t_reg_c_dee2850_bracketed_paste_cannot_be_ended_early:
+        1:  203:TEST(c_dee2850_bracketed_paste_cannot_be_ended_early)
+------------------
+        -:  216:
+        2:  217:TEST(c_dee2850_paste_keeps_utf8)
+        -:  218:{
+        1:  219:	static const char in[] = "gr\303\274\303\237e \344\270\255 \360\237\221\215";
+        1:  220:	const char *out;
+        -:  221:
+        1:  222:	clear();
+        1:  223:	paste(in, sizeof(in) - 1);
+        1:  224:	out = ttyout(NULL);
+       1*:  225:	CHECK_STR(out, in);
+        1:  226:}
+------------------
+c_dee2850_paste_keeps_utf8:
+        1:  217:TEST(c_dee2850_paste_keeps_utf8)
+        -:  218:{
+        1:  219:	static const char in[] = "gr\303\274\303\237e \344\270\255 \360\237\221\215";
+        1:  220:	const char *out;
+        -:  221:
+        1:  222:	clear();
+        1:  223:	paste(in, sizeof(in) - 1);
+        1:  224:	out = ttyout(NULL);
+       1*:  225:	CHECK_STR(out, in);
+        1:  226:}
+------------------
+t_reg_c_dee2850_paste_keeps_utf8:
+        1:  217:TEST(c_dee2850_paste_keeps_utf8)
+------------------
+        -:  227:
+        -:  228:/* 84e16b2 truncate window and icon titles to 4096 bytes */
+        2:  229:TEST(c_84e16b2_title_is_truncated)
+        -:  230:{
+        1:  231:	char big[3 * TITLE_MAX], *t;
+        -:  232:
+        1:  233:	memset(big, 'a', sizeof(big) - 1);
+        1:  234:	big[sizeof(big) - 1] = '\0';
+        1:  235:	t = xtitledup(big);
+       1*:  236:	CHECK_INT(strlen(t), TITLE_MAX);
+        1:  237:	free(t);
+        -:  238:
+        1:  239:	t = xtitledup("short");
+       1*:  240:	CHECK_STR(t, "short");
+        1:  241:	free(t);
+        -:  242:
+        -:  243:	/* a multibyte character is not cut in half */
+        1:  244:	memcpy(big + TITLE_MAX - 1, "\342\202\254", 3);
+        1:  245:	t = xtitledup(big);
+       1*:  246:	CHECK_INT(strlen(t), TITLE_MAX - 1);
+       1*:  247:	CHECK_INT(t[TITLE_MAX - 2], 'a');
+        1:  248:	free(t);
+        1:  249:}
+------------------
+c_84e16b2_title_is_truncated:
+        1:  229:TEST(c_84e16b2_title_is_truncated)
+        -:  230:{
+        1:  231:	char big[3 * TITLE_MAX], *t;
+        -:  232:
+        1:  233:	memset(big, 'a', sizeof(big) - 1);
+        1:  234:	big[sizeof(big) - 1] = '\0';
+        1:  235:	t = xtitledup(big);
+       1*:  236:	CHECK_INT(strlen(t), TITLE_MAX);
+        1:  237:	free(t);
+        -:  238:
+        1:  239:	t = xtitledup("short");
+       1*:  240:	CHECK_STR(t, "short");
+        1:  241:	free(t);
+        -:  242:
+        -:  243:	/* a multibyte character is not cut in half */
+        1:  244:	memcpy(big + TITLE_MAX - 1, "\342\202\254", 3);
+        1:  245:	t = xtitledup(big);
+       1*:  246:	CHECK_INT(strlen(t), TITLE_MAX - 1);
+       1*:  247:	CHECK_INT(t[TITLE_MAX - 2], 'a');
+        1:  248:	free(t);
+        1:  249:}
+------------------
+t_reg_c_84e16b2_title_is_truncated:
+        1:  229:TEST(c_84e16b2_title_is_truncated)
+------------------
+        -:  250:
+        2:  251:TEST(c_84e16b2_huge_title_reaches_the_window_truncated)
+        -:  252:{
+        1:  253:	size_t len = 4 * 1024 * 1024;
+        1:  254:	char *big = xmalloc(len);
+        1:  255:	Atom type;
+        1:  256:	int format;
+        1:  257:	ulong nitems, rem;
+        1:  258:	uchar *data = NULL;
+        -:  259:
+        1:  260:	memset(big, 'b', len - 1);
+        1:  261:	big[len - 1] = '\0';
+        1:  262:	xsettitle(big);
+        1:  263:	xseticontitle(big);
+        1:  264:	free(big);
+        1:  265:	XSync(xw.dpy, False);
+        -:  266:
+        1:  267:	XGetWindowProperty(xw.dpy, xw.win, xw.netwmname, 0, 1 << 20, False,
+        -:  268:			AnyPropertyType, &type, &format, &nitems, &rem, &data);
+       1*:  269:	CHECK_INT(nitems, TITLE_MAX);
+       1*:  270:	CHECK_INT(rem, 0);
+        1:  271:	if (data)
+        1:  272:		XFree(data);
+        1:  273:	data = NULL;
+        1:  274:	XGetWindowProperty(xw.dpy, xw.win, xw.netwmiconname, 0, 1 << 20, False,
+        -:  275:			AnyPropertyType, &type, &format, &nitems, &rem, &data);
+       1*:  276:	CHECK_INT(nitems, TITLE_MAX);
+        1:  277:	if (data)
+        1:  278:		XFree(data);
+        1:  279:	xsettitle("st test");
+        1:  280:}
+------------------
+c_84e16b2_huge_title_reaches_the_window_truncated:
+        1:  251:TEST(c_84e16b2_huge_title_reaches_the_window_truncated)
+        -:  252:{
+        1:  253:	size_t len = 4 * 1024 * 1024;
+        1:  254:	char *big = xmalloc(len);
+        1:  255:	Atom type;
+        1:  256:	int format;
+        1:  257:	ulong nitems, rem;
+        1:  258:	uchar *data = NULL;
+        -:  259:
+        1:  260:	memset(big, 'b', len - 1);
+        1:  261:	big[len - 1] = '\0';
+        1:  262:	xsettitle(big);
+        1:  263:	xseticontitle(big);
+        1:  264:	free(big);
+        1:  265:	XSync(xw.dpy, False);
+        -:  266:
+        1:  267:	XGetWindowProperty(xw.dpy, xw.win, xw.netwmname, 0, 1 << 20, False,
+        -:  268:			AnyPropertyType, &type, &format, &nitems, &rem, &data);
+       1*:  269:	CHECK_INT(nitems, TITLE_MAX);
+       1*:  270:	CHECK_INT(rem, 0);
+        1:  271:	if (data)
+        1:  272:		XFree(data);
+        1:  273:	data = NULL;
+        1:  274:	XGetWindowProperty(xw.dpy, xw.win, xw.netwmiconname, 0, 1 << 20, False,
+        -:  275:			AnyPropertyType, &type, &format, &nitems, &rem, &data);
+       1*:  276:	CHECK_INT(nitems, TITLE_MAX);
+        1:  277:	if (data)
+        1:  278:		XFree(data);
+        1:  279:	xsettitle("st test");
+        1:  280:}
+------------------
+t_reg_c_84e16b2_huge_title_reaches_the_window_truncated:
+        1:  251:TEST(c_84e16b2_huge_title_reaches_the_window_truncated)
+------------------
+        -:  281:
+        -:  282:/* 966bc90 remember runes that no font provides in a bitmap */
+        2:  283:TEST(c_966bc90_unknown_runes_do_not_grow_font_cache)
+        -:  284:{
+        1:  285:	Glyph g[64] = { 0 };
+        1:  286:	XftGlyphFontSpec specs[64];
+        1:  287:	int i, n, round, before;
+        -:  288:
+        -:  289:	/* a warm cache: fonts for the first lookup of this kind */
+        1:  290:	g[0].u = 0x40000;
+        1:  291:	g[0].fg = defaultfg;
+        1:  292:	g[0].bg = defaultbg;
+        1:  293:	xmakeglyphfontspecs(specs, g, 1, 0, 0);
+        1:  294:	before = frclen;
+        -:  295:
+        -:  296:	/* unassigned code points: no font has them */
+        9:  297:	for (round = 0; round < 8; round++) {
+      520:  298:		for (i = 0; i < 64; i++) {
+      512:  299:			g[i] = g[0];
+      512:  300:			g[i].u = 0x40001 + round * 64 + i;
+        -:  301:		}
+        8:  302:		n = xmakeglyphfontspecs(specs, g, 64, 0, 0);
+       8*:  303:		CHECK_INT(n, 64);
+        -:  304:	}
+       1*:  305:	CHECK_INT(frclen, before);
+       1*:  306:	CHECK(FRC_ISMISSING(MISSING_ANY, 0x40001));
+       1*:  307:	CHECK(FRC_ISMISSING(MISSING_ANY, 0x40000 + 8 * 64));
+       1*:  308:	CHECK(!FRC_ISMISSING(MISSING_ANY, 'a'));
+        -:  309:	/* drawn as the missing glyph of the main font */
+       1*:  310:	CHECK_INT(specs[0].glyph, 0);
+       1*:  311:	CHECK(specs[0].font == dc.font.match);
+        -:  312:
+        -:  313:	/* loading other fonts forgets what was missing */
+        1:  314:	xunloadfonts();
+        1:  315:	xloadfonts(usedfont, 0);
+       1*:  316:	CHECK(!FRC_ISMISSING(MISSING_ANY, 0x40001));
+        1:  317:}
+------------------
+c_966bc90_unknown_runes_do_not_grow_font_cache:
+        1:  283:TEST(c_966bc90_unknown_runes_do_not_grow_font_cache)
+        -:  284:{
+        1:  285:	Glyph g[64] = { 0 };
+        1:  286:	XftGlyphFontSpec specs[64];
+        1:  287:	int i, n, round, before;
+        -:  288:
+        -:  289:	/* a warm cache: fonts for the first lookup of this kind */
+        1:  290:	g[0].u = 0x40000;
+        1:  291:	g[0].fg = defaultfg;
+        1:  292:	g[0].bg = defaultbg;
+        1:  293:	xmakeglyphfontspecs(specs, g, 1, 0, 0);
+        1:  294:	before = frclen;
+        -:  295:
+        -:  296:	/* unassigned code points: no font has them */
+        9:  297:	for (round = 0; round < 8; round++) {
+      520:  298:		for (i = 0; i < 64; i++) {
+      512:  299:			g[i] = g[0];
+      512:  300:			g[i].u = 0x40001 + round * 64 + i;
+        -:  301:		}
+        8:  302:		n = xmakeglyphfontspecs(specs, g, 64, 0, 0);
+       8*:  303:		CHECK_INT(n, 64);
+        -:  304:	}
+       1*:  305:	CHECK_INT(frclen, before);
+       1*:  306:	CHECK(FRC_ISMISSING(MISSING_ANY, 0x40001));
+       1*:  307:	CHECK(FRC_ISMISSING(MISSING_ANY, 0x40000 + 8 * 64));
+       1*:  308:	CHECK(!FRC_ISMISSING(MISSING_ANY, 'a'));
+        -:  309:	/* drawn as the missing glyph of the main font */
+       1*:  310:	CHECK_INT(specs[0].glyph, 0);
+       1*:  311:	CHECK(specs[0].font == dc.font.match);
+        -:  312:
+        -:  313:	/* loading other fonts forgets what was missing */
+        1:  314:	xunloadfonts();
+        1:  315:	xloadfonts(usedfont, 0);
+       1*:  316:	CHECK(!FRC_ISMISSING(MISSING_ANY, 0x40001));
+        1:  317:}
+------------------
+t_reg_c_966bc90_unknown_runes_do_not_grow_font_cache:
+        1:  283:TEST(c_966bc90_unknown_runes_do_not_grow_font_cache)
+------------------
+        -:  318:
+        -:  319:/* 1151f51 do not die on X errors or unopenable fallback fonts */
+        2:  320:TEST(c_1151f51_x_error_is_survived)
+        -:  321:{
+        -:  322:	/* no such window: BadWindow, fatal with the default handler */
+        1:  323:	XMapWindow(xw.dpy, 0x1fffffff);
+        1:  324:	XSync(xw.dpy, False);
+        1:  325:	XSetInputFocus(xw.dpy, 0x1fffffff, RevertToNone, CurrentTime);
+        1:  326:	XSync(xw.dpy, False);
+       1*:  327:	CHECK_INT(nxerror, 2);
+        1:  328:	nxerror = 0;
+        -:  329:
+        -:  330:	/* st's own handler is the one that keeps it alive */
+        1:  331:	XSetErrorHandler(xerror);
+        1:  332:	XMapWindow(xw.dpy, 0x1fffffff);
+        1:  333:	XSync(xw.dpy, False);
+        1:  334:	XSetErrorHandler(t_xerror);
+        1:  335:}
+------------------
+c_1151f51_x_error_is_survived:
+        1:  320:TEST(c_1151f51_x_error_is_survived)
+        -:  321:{
+        -:  322:	/* no such window: BadWindow, fatal with the default handler */
+        1:  323:	XMapWindow(xw.dpy, 0x1fffffff);
+        1:  324:	XSync(xw.dpy, False);
+        1:  325:	XSetInputFocus(xw.dpy, 0x1fffffff, RevertToNone, CurrentTime);
+        1:  326:	XSync(xw.dpy, False);
+       1*:  327:	CHECK_INT(nxerror, 2);
+        1:  328:	nxerror = 0;
+        -:  329:
+        -:  330:	/* st's own handler is the one that keeps it alive */
+        1:  331:	XSetErrorHandler(xerror);
+        1:  332:	XMapWindow(xw.dpy, 0x1fffffff);
+        1:  333:	XSync(xw.dpy, False);
+        1:  334:	XSetErrorHandler(t_xerror);
+        1:  335:}
+------------------
+t_reg_c_1151f51_x_error_is_survived:
+        1:  320:TEST(c_1151f51_x_error_is_survived)
+------------------
+        -:  336:
+        -:  337:/* 06b6c5c handle grapheme clusters: one cell, one glyph */
+        2:  338:TEST(c_06b6c5c_cluster_is_drawn_as_one_composed_glyph)
+        -:  339:{
+        1:  340:	XftGlyphFontSpec specs[4];
+        1:  341:	FT_UInt composed, base;
+        1:  342:	Glyph *g;
+        1:  343:	int n;
+        -:  344:
+        1:  345:	composed = XftCharIndex(xw.dpy, dc.font.match, 0xe9);
+        1:  346:	base = XftCharIndex(xw.dpy, dc.font.match, 'e');
+        1:  347:	if (!composed || !base)
+    #####:  348:		SKIP("the main font has no e with acute");
+        -:  349:
+        1:  350:	clear();
+        1:  351:	test_feed("e\314\201x");
+        1:  352:	g = test_line(0);
+       1*:  353:	CHECK(ISCLUSTER(g[0].u));
+        1:  354:	n = xmakeglyphfontspecs(specs, g, 2, 0, 0);
+       1*:  355:	CHECK_INT(n, 2);
+       1*:  356:	CHECK_INT(specs[0].glyph, composed);
+       1*:  357:	CHECK(specs[0].font == dc.font.match);
+       1*:  358:	CHECK_INT(specs[1].x - specs[0].x, win.cw);
+        -:  359:
+        -:  360:	/* cached, and the cache follows the cluster table */
+       1*:  361:	CHECK(CLUSTER_IDX(g[0].u) < ccachelen);
+       1*:  362:	CHECK(ccache[CLUSTER_IDX(g[0].u)].font == dc.font.match);
+        1:  363:	xclusterchanged(CLUSTER_IDX(g[0].u));
+       1*:  364:	CHECK(ccache[CLUSTER_IDX(g[0].u)].font == NULL);
+        -:  365:}
+------------------
+c_06b6c5c_cluster_is_drawn_as_one_composed_glyph:
+        1:  338:TEST(c_06b6c5c_cluster_is_drawn_as_one_composed_glyph)
+        -:  339:{
+        1:  340:	XftGlyphFontSpec specs[4];
+        1:  341:	FT_UInt composed, base;
+        1:  342:	Glyph *g;
+        1:  343:	int n;
+        -:  344:
+        1:  345:	composed = XftCharIndex(xw.dpy, dc.font.match, 0xe9);
+        1:  346:	base = XftCharIndex(xw.dpy, dc.font.match, 'e');
+        1:  347:	if (!composed || !base)
+    #####:  348:		SKIP("the main font has no e with acute");
+        -:  349:
+        1:  350:	clear();
+        1:  351:	test_feed("e\314\201x");
+        1:  352:	g = test_line(0);
+       1*:  353:	CHECK(ISCLUSTER(g[0].u));
+        1:  354:	n = xmakeglyphfontspecs(specs, g, 2, 0, 0);
+       1*:  355:	CHECK_INT(n, 2);
+       1*:  356:	CHECK_INT(specs[0].glyph, composed);
+       1*:  357:	CHECK(specs[0].font == dc.font.match);
+       1*:  358:	CHECK_INT(specs[1].x - specs[0].x, win.cw);
+        -:  359:
+        -:  360:	/* cached, and the cache follows the cluster table */
+       1*:  361:	CHECK(CLUSTER_IDX(g[0].u) < ccachelen);
+       1*:  362:	CHECK(ccache[CLUSTER_IDX(g[0].u)].font == dc.font.match);
+        1:  363:	xclusterchanged(CLUSTER_IDX(g[0].u));
+       1*:  364:	CHECK(ccache[CLUSTER_IDX(g[0].u)].font == NULL);
+        -:  365:}
+------------------
+t_reg_c_06b6c5c_cluster_is_drawn_as_one_composed_glyph:
+        1:  338:TEST(c_06b6c5c_cluster_is_drawn_as_one_composed_glyph)
+------------------
+        -:  366:
+        2:  367:TEST(c_06b6c5c_wide_cluster_advances_two_cells)
+        -:  368:{
+        1:  369:	XftGlyphFontSpec specs[8];
+        1:  370:	Glyph *g;
+        1:  371:	int n;
+        -:  372:
+        1:  373:	clear();
+        1:  374:	test_feed("\360\237\221\215\360\237\217\275x\342\232\240\357\270\217y");
+        1:  375:	g = test_line(0);
+        1:  376:	n = xmakeglyphfontspecs(specs, g, 6, 0, 0);
+       1*:  377:	CHECK_INT(n, 4);
+       1*:  378:	CHECK_INT(specs[1].x - specs[0].x, 2 * win.cw);
+       1*:  379:	CHECK_INT(specs[2].x - specs[1].x, win.cw);
+       1*:  380:	CHECK_INT(specs[3].x - specs[2].x, 2 * win.cw);
+        1:  381:}
+------------------
+c_06b6c5c_wide_cluster_advances_two_cells:
+        1:  367:TEST(c_06b6c5c_wide_cluster_advances_two_cells)
+        -:  368:{
+        1:  369:	XftGlyphFontSpec specs[8];
+        1:  370:	Glyph *g;
+        1:  371:	int n;
+        -:  372:
+        1:  373:	clear();
+        1:  374:	test_feed("\360\237\221\215\360\237\217\275x\342\232\240\357\270\217y");
+        1:  375:	g = test_line(0);
+        1:  376:	n = xmakeglyphfontspecs(specs, g, 6, 0, 0);
+       1*:  377:	CHECK_INT(n, 4);
+       1*:  378:	CHECK_INT(specs[1].x - specs[0].x, 2 * win.cw);
+       1*:  379:	CHECK_INT(specs[2].x - specs[1].x, win.cw);
+       1*:  380:	CHECK_INT(specs[3].x - specs[2].x, 2 * win.cw);
+        1:  381:}
+------------------
+t_reg_c_06b6c5c_wide_cluster_advances_two_cells:
+        1:  367:TEST(c_06b6c5c_wide_cluster_advances_two_cells)
+------------------
+        -:  382:
+        -:  383:/* c71ca56 one-cell symbols prefer a non-color font, wide emoji a color font */
+        2:  384:TEST(c_c71ca56_wide_emoji_prefers_color_font)
+        -:  385:{
+        1:  386:	XftGlyphFontSpec specs[4];
+        1:  387:	Glyph *g;
+        -:  388:
+        1:  389:	if (!havefont(0x1f600, 1))
+    #####:  390:		SKIP("no color font with U+1F600 installed");
+        1:  391:	clear();
+        1:  392:	test_feed("\360\237\230\200");
+        1:  393:	g = test_line(0);
+       1*:  394:	CHECK(g[0].mode & ATTR_WIDE);
+       1*:  395:	CHECK_INT(xmakeglyphfontspecs(specs, g, 2, 0, 0), 1);
+       1*:  396:	CHECK(specs[0].glyph != 0);
+       1*:  397:	CHECK(fontiscolor(specs[0].font));
+        -:  398:}
+------------------
+c_c71ca56_wide_emoji_prefers_color_font:
+        1:  384:TEST(c_c71ca56_wide_emoji_prefers_color_font)
+        -:  385:{
+        1:  386:	XftGlyphFontSpec specs[4];
+        1:  387:	Glyph *g;
+        -:  388:
+        1:  389:	if (!havefont(0x1f600, 1))
+    #####:  390:		SKIP("no color font with U+1F600 installed");
+        1:  391:	clear();
+        1:  392:	test_feed("\360\237\230\200");
+        1:  393:	g = test_line(0);
+       1*:  394:	CHECK(g[0].mode & ATTR_WIDE);
+       1*:  395:	CHECK_INT(xmakeglyphfontspecs(specs, g, 2, 0, 0), 1);
+       1*:  396:	CHECK(specs[0].glyph != 0);
+       1*:  397:	CHECK(fontiscolor(specs[0].font));
+        -:  398:}
+------------------
+t_reg_c_c71ca56_wide_emoji_prefers_color_font:
+        1:  384:TEST(c_c71ca56_wide_emoji_prefers_color_font)
+------------------
+        -:  399:
+        2:  400:TEST(c_c71ca56_one_cell_symbol_prefers_text_font)
+        -:  401:{
+        1:  402:	XftGlyphFontSpec specs[4];
+        1:  403:	Glyph *g;
+        -:  404:
+        -:  405:	/* U+2714 heavy check mark: text and emoji presentation */
+        1:  406:	if (!havefont(0x2714, 0) || !havefont(0x2714, 1))
+    #####:  407:		SKIP("need a color and a non-color font with U+2714");
+        1:  408:	if (XftCharIndex(xw.dpy, dc.font.match, 0x2714))
+    #####:  409:		SKIP("the main font has U+2714 itself");
+        1:  410:	clear();
+        1:  411:	test_feed("\342\234\224 \342\234\224\357\270\217");
+        1:  412:	g = test_line(0);
+       1*:  413:	CHECK(!(g[0].mode & ATTR_WIDE));
+       1*:  414:	CHECK(g[2].mode & ATTR_WIDE);
+       1*:  415:	CHECK_INT(xmakeglyphfontspecs(specs, g, 4, 0, 0), 3);
+       1*:  416:	CHECK(specs[0].glyph != 0);
+       1*:  417:	CHECK(!fontiscolor(specs[0].font));
+        -:  418:	/* with the emoji selector it is an emoji */
+       1*:  419:	CHECK(specs[2].glyph != 0);
+       1*:  420:	CHECK(fontiscolor(specs[2].font));
+        -:  421:}
+------------------
+c_c71ca56_one_cell_symbol_prefers_text_font:
+        1:  400:TEST(c_c71ca56_one_cell_symbol_prefers_text_font)
+        -:  401:{
+        1:  402:	XftGlyphFontSpec specs[4];
+        1:  403:	Glyph *g;
+        -:  404:
+        -:  405:	/* U+2714 heavy check mark: text and emoji presentation */
+        1:  406:	if (!havefont(0x2714, 0) || !havefont(0x2714, 1))
+    #####:  407:		SKIP("need a color and a non-color font with U+2714");
+        1:  408:	if (XftCharIndex(xw.dpy, dc.font.match, 0x2714))
+    #####:  409:		SKIP("the main font has U+2714 itself");
+        1:  410:	clear();
+        1:  411:	test_feed("\342\234\224 \342\234\224\357\270\217");
+        1:  412:	g = test_line(0);
+       1*:  413:	CHECK(!(g[0].mode & ATTR_WIDE));
+       1*:  414:	CHECK(g[2].mode & ATTR_WIDE);
+       1*:  415:	CHECK_INT(xmakeglyphfontspecs(specs, g, 4, 0, 0), 3);
+       1*:  416:	CHECK(specs[0].glyph != 0);
+       1*:  417:	CHECK(!fontiscolor(specs[0].font));
+        -:  418:	/* with the emoji selector it is an emoji */
+       1*:  419:	CHECK(specs[2].glyph != 0);
+       1*:  420:	CHECK(fontiscolor(specs[2].font));
+        -:  421:}
+------------------
+t_reg_c_c71ca56_one_cell_symbol_prefers_text_font:
+        1:  400:TEST(c_c71ca56_one_cell_symbol_prefers_text_font)
+------------------
+        -:  422:
+        -:  423:/* 3cd584a private: disable unneeded keyboard shortcuts + adapt docs */
+        2:  424:TEST(c_3cd584a_only_wanted_keyboard_shortcuts)
+        -:  425:{
+        1:  426:	size_t i;
+        1:  427:	int zoomin = 0, zoomout = 0, reset = 0, iso = 0;
+        -:  428:
+        5:  429:	for (i = 0; i < LEN(shortcuts); i++) {
+       4*:  430:		CHECK(shortcuts[i].func != clipcopy);
+       4*:  431:		CHECK(shortcuts[i].func != clippaste);
+       4*:  432:		CHECK(shortcuts[i].func != selpaste);
+       4*:  433:		CHECK(shortcuts[i].func != numlock);
+       4*:  434:		CHECK(shortcuts[i].func != sendbreak);
+       4*:  435:		CHECK(shortcuts[i].func != toggleprinter);
+       4*:  436:		CHECK(shortcuts[i].func != printscreen);
+       4*:  437:		CHECK(shortcuts[i].func != printsel);
+        4:  438:		if (shortcuts[i].func == zoom && shortcuts[i].arg.f > 0)
+        1:  439:			zoomin++;
+        4:  440:		if (shortcuts[i].func == zoom && shortcuts[i].arg.f < 0)
+        1:  441:			zoomout++;
+        4:  442:		if (shortcuts[i].func == zoomreset)
+        1:  443:			reset++;
+        4:  444:		if (shortcuts[i].func == iso14755)
+        1:  445:			iso++;
+        -:  446:	}
+       1*:  447:	CHECK_INT(zoomin, 1);
+       1*:  448:	CHECK_INT(zoomout, 1);
+       1*:  449:	CHECK_INT(reset, 1);
+       1*:  450:	CHECK_INT(iso, 1);
+        1:  451:	CHECK_INT(LEN(shortcuts), 4);
+        1:  452:}
+------------------
+c_3cd584a_only_wanted_keyboard_shortcuts:
+        1:  424:TEST(c_3cd584a_only_wanted_keyboard_shortcuts)
+        -:  425:{
+        1:  426:	size_t i;
+        1:  427:	int zoomin = 0, zoomout = 0, reset = 0, iso = 0;
+        -:  428:
+        5:  429:	for (i = 0; i < LEN(shortcuts); i++) {
+       4*:  430:		CHECK(shortcuts[i].func != clipcopy);
+       4*:  431:		CHECK(shortcuts[i].func != clippaste);
+       4*:  432:		CHECK(shortcuts[i].func != selpaste);
+       4*:  433:		CHECK(shortcuts[i].func != numlock);
+       4*:  434:		CHECK(shortcuts[i].func != sendbreak);
+       4*:  435:		CHECK(shortcuts[i].func != toggleprinter);
+       4*:  436:		CHECK(shortcuts[i].func != printscreen);
+       4*:  437:		CHECK(shortcuts[i].func != printsel);
+        4:  438:		if (shortcuts[i].func == zoom && shortcuts[i].arg.f > 0)
+        1:  439:			zoomin++;
+        4:  440:		if (shortcuts[i].func == zoom && shortcuts[i].arg.f < 0)
+        1:  441:			zoomout++;
+        4:  442:		if (shortcuts[i].func == zoomreset)
+        1:  443:			reset++;
+        4:  444:		if (shortcuts[i].func == iso14755)
+        1:  445:			iso++;
+        -:  446:	}
+       1*:  447:	CHECK_INT(zoomin, 1);
+       1*:  448:	CHECK_INT(zoomout, 1);
+       1*:  449:	CHECK_INT(reset, 1);
+       1*:  450:	CHECK_INT(iso, 1);
+        1:  451:	CHECK_INT(LEN(shortcuts), 4);
+        1:  452:}
+------------------
+t_reg_c_3cd584a_only_wanted_keyboard_shortcuts:
+        1:  424:TEST(c_3cd584a_only_wanted_keyboard_shortcuts)
+------------------
+        -:  453:
+        -:  454:#include "x_basic.c"
+        -:  455:#include "x_more.c"
+        -:  456:
+        -:  457:int
+        1:  458:main(int argc, char *argv[])
+        -:  459:{
+        1:  460:	int fd;
+        -:  461:
+        -:  462:	/* st reports ignored X errors and the like on stderr: keep a log */
+        1:  463:	if (argc > 2 && (fd = open(argv[2], O_WRONLY|O_CREAT|O_TRUNC, 0666)) >= 0)
+        1:  464:		dup2(fd, 2);
+       1*:  465:	if (!setlocale(LC_CTYPE, "C.UTF-8") && !setlocale(LC_CTYPE, "en_US.UTF-8")
+    #####:  466:	    && !setlocale(LC_CTYPE, ""))
+    #####:  467:		die("no UTF-8 locale\n");
+        1:  468:	setup();
+        1:  469:	return t_main(argc, argv);
+        -:  470:}

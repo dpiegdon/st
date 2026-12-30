@@ -1,0 +1,3177 @@
+        -:    0:Source:t_basic.c
+        -:    0:Graph:build/term_test.gcno
+        -:    0:Data:build/term_test.gcda
+        -:    0:Runs:1
+        -:    1:/* See LICENSE file for copyright and license details. */
+        -:    2:/*
+        -:    3: * Basic coverage of the terminal: printing, cursor, scrolling, erasing,
+        -:    4: * modes, reports, string sequences, UTF-8, selection, resize.
+        -:    5: */
+        -:    6:
+        -:    7:/* rows "a", "b", "c", ... on a fresh screen, cursor behind the last */
+        -:    8:static void
+        9:    9:letters(int col, int nrow)
+        -:   10:{
+        9:   11:	char buf[8];
+        9:   12:	int i;
+        -:   13:
+        9:   14:	reset(col, nrow);
+       58:   15:	for (i = 0; i < nrow; i++) {
+       40:   16:		snprintf(buf, sizeof(buf), "%s%c", i ? "\r\n" : "", 'a' + i);
+       40:   17:		feed(buf);
+        -:   18:	}
+        9:   19:}
+        -:   20:
+        -:   21:/* printing and the cursor */
+        2:   22:TEST(basic_print_moves_cursor)
+        -:   23:{
+        1:   24:	reset(10, 3);
+        1:   25:	feed("abc");
+       1*:   26:	CHECK_STR(row(0), "abc");
+       1*:   27:	CHECK_INT(term.c.x, 3);
+       1*:   28:	CHECK_INT(term.c.y, 0);
+       1*:   29:	CHECK_INT(cell(0, 0)->fg, defaultfg);
+       1*:   30:	CHECK_INT(cell(0, 0)->bg, defaultbg);
+       1*:   31:	CHECK_INT(cell(3, 0)->u, ' ');
+        1:   32:}
+------------------
+basic_print_moves_cursor:
+        1:   22:TEST(basic_print_moves_cursor)
+        -:   23:{
+        1:   24:	reset(10, 3);
+        1:   25:	feed("abc");
+       1*:   26:	CHECK_STR(row(0), "abc");
+       1*:   27:	CHECK_INT(term.c.x, 3);
+       1*:   28:	CHECK_INT(term.c.y, 0);
+       1*:   29:	CHECK_INT(cell(0, 0)->fg, defaultfg);
+       1*:   30:	CHECK_INT(cell(0, 0)->bg, defaultbg);
+       1*:   31:	CHECK_INT(cell(3, 0)->u, ' ');
+        1:   32:}
+------------------
+t_reg_basic_print_moves_cursor:
+        1:   22:TEST(basic_print_moves_cursor)
+------------------
+        -:   33:
+        2:   34:TEST(basic_autowrap)
+        -:   35:{
+        1:   36:	reset(10, 3);
+        1:   37:	feed("abcdefghij");
+        -:   38:	/* the cursor waits in the last column */
+       1*:   39:	CHECK_INT(term.c.x, 9);
+       1*:   40:	CHECK_INT(term.c.y, 0);
+       1*:   41:	CHECK(term.c.state & CURSOR_WRAPNEXT);
+       1*:   42:	CHECK(!tlinewrapped(0));
+        1:   43:	feed("k");
+       1*:   44:	CHECK_STR(row(0), "abcdefghij");
+       1*:   45:	CHECK_STR(row(1), "k");
+       1*:   46:	CHECK(tlinewrapped(0));
+       1*:   47:	CHECK_INT(term.c.x, 1);
+       1*:   48:	CHECK_INT(term.c.y, 1);
+        1:   49:}
+------------------
+basic_autowrap:
+        1:   34:TEST(basic_autowrap)
+        -:   35:{
+        1:   36:	reset(10, 3);
+        1:   37:	feed("abcdefghij");
+        -:   38:	/* the cursor waits in the last column */
+       1*:   39:	CHECK_INT(term.c.x, 9);
+       1*:   40:	CHECK_INT(term.c.y, 0);
+       1*:   41:	CHECK(term.c.state & CURSOR_WRAPNEXT);
+       1*:   42:	CHECK(!tlinewrapped(0));
+        1:   43:	feed("k");
+       1*:   44:	CHECK_STR(row(0), "abcdefghij");
+       1*:   45:	CHECK_STR(row(1), "k");
+       1*:   46:	CHECK(tlinewrapped(0));
+       1*:   47:	CHECK_INT(term.c.x, 1);
+       1*:   48:	CHECK_INT(term.c.y, 1);
+        1:   49:}
+------------------
+t_reg_basic_autowrap:
+        1:   34:TEST(basic_autowrap)
+------------------
+        -:   50:
+        2:   51:TEST(basic_autowrap_off)
+        -:   52:{
+        1:   53:	reset(10, 3);
+        1:   54:	feed("\033[?7labcdefghijKLM");
+       1*:   55:	CHECK_STR(row(0), "abcdefghiM");
+       1*:   56:	CHECK_STR(row(1), "");
+       1*:   57:	CHECK_INT(term.c.y, 0);
+        1:   58:	feed("\033[?7h\rabcdefghijKLM");
+       1*:   59:	CHECK_STR(row(1), "KLM");
+        1:   60:}
+------------------
+basic_autowrap_off:
+        1:   51:TEST(basic_autowrap_off)
+        -:   52:{
+        1:   53:	reset(10, 3);
+        1:   54:	feed("\033[?7labcdefghijKLM");
+       1*:   55:	CHECK_STR(row(0), "abcdefghiM");
+       1*:   56:	CHECK_STR(row(1), "");
+       1*:   57:	CHECK_INT(term.c.y, 0);
+        1:   58:	feed("\033[?7h\rabcdefghijKLM");
+       1*:   59:	CHECK_STR(row(1), "KLM");
+        1:   60:}
+------------------
+t_reg_basic_autowrap_off:
+        1:   51:TEST(basic_autowrap_off)
+------------------
+        -:   61:
+        2:   62:TEST(basic_pending_wrap_is_dropped_by_cursor_movement)
+        -:   63:{
+        1:   64:	reset(10, 3);
+        1:   65:	feed("abcdefghij\rX");
+       1*:   66:	CHECK_STR(row(0), "Xbcdefghij");
+       1*:   67:	CHECK_STR(row(1), "");
+        -:   68:
+        1:   69:	reset(10, 3);
+        1:   70:	feed("abcdefghij\033[DX");
+       1*:   71:	CHECK_STR(row(0), "abcdefghXj");
+        -:   72:
+        1:   73:	reset(10, 3);
+        1:   74:	feed("abcdefghij\033[1;10HX");
+       1*:   75:	CHECK_STR(row(0), "abcdefghiX");
+       1*:   76:	CHECK_STR(row(1), "");
+        -:   77:
+        -:   78:	/* a line feed keeps the column */
+        1:   79:	reset(10, 3);
+        1:   80:	feed("abcdefghij\nX");
+       1*:   81:	CHECK_STR(row(1), "         X");
+        1:   82:}
+------------------
+basic_pending_wrap_is_dropped_by_cursor_movement:
+        1:   62:TEST(basic_pending_wrap_is_dropped_by_cursor_movement)
+        -:   63:{
+        1:   64:	reset(10, 3);
+        1:   65:	feed("abcdefghij\rX");
+       1*:   66:	CHECK_STR(row(0), "Xbcdefghij");
+       1*:   67:	CHECK_STR(row(1), "");
+        -:   68:
+        1:   69:	reset(10, 3);
+        1:   70:	feed("abcdefghij\033[DX");
+       1*:   71:	CHECK_STR(row(0), "abcdefghXj");
+        -:   72:
+        1:   73:	reset(10, 3);
+        1:   74:	feed("abcdefghij\033[1;10HX");
+       1*:   75:	CHECK_STR(row(0), "abcdefghiX");
+       1*:   76:	CHECK_STR(row(1), "");
+        -:   77:
+        -:   78:	/* a line feed keeps the column */
+        1:   79:	reset(10, 3);
+        1:   80:	feed("abcdefghij\nX");
+       1*:   81:	CHECK_STR(row(1), "         X");
+        1:   82:}
+------------------
+t_reg_basic_pending_wrap_is_dropped_by_cursor_movement:
+        1:   62:TEST(basic_pending_wrap_is_dropped_by_cursor_movement)
+------------------
+        -:   83:
+        2:   84:TEST(basic_control_characters)
+        -:   85:{
+        1:   86:	reset(20, 4);
+        1:   87:	feed("ab\bX");
+       1*:   88:	CHECK_STR(row(0), "aX");
+        1:   89:	feed("\r\b\bY");
+       1*:   90:	CHECK_STR(row(0), "YX");
+        1:   91:	feed("\r\ncd\nef\vgh\fij");
+        -:   92:	/* line feed, vertical tab and form feed keep the column; the last
+        -:   93:	 * one scrolled */
+       1*:   94:	CHECK_STR(row(0), "cd");
+       1*:   95:	CHECK_STR(row(1), "  ef");
+       1*:   96:	CHECK_STR(row(2), "    gh");
+       1*:   97:	CHECK_STR(row(3), "      ij");
+        1:   98:	reset(20, 4);
+        1:   99:	feedn("a\0b\177c\005d\021e\023f", 11);
+       1*:  100:	CHECK_STR(row(0), "abcdef");
+       1*:  101:	CHECK_INT(rec.bell, 0);
+        1:  102:	feed("\a\a");
+       1*:  103:	CHECK_INT(rec.bell, 2);
+        1:  104:}
+------------------
+basic_control_characters:
+        1:   84:TEST(basic_control_characters)
+        -:   85:{
+        1:   86:	reset(20, 4);
+        1:   87:	feed("ab\bX");
+       1*:   88:	CHECK_STR(row(0), "aX");
+        1:   89:	feed("\r\b\bY");
+       1*:   90:	CHECK_STR(row(0), "YX");
+        1:   91:	feed("\r\ncd\nef\vgh\fij");
+        -:   92:	/* line feed, vertical tab and form feed keep the column; the last
+        -:   93:	 * one scrolled */
+       1*:   94:	CHECK_STR(row(0), "cd");
+       1*:   95:	CHECK_STR(row(1), "  ef");
+       1*:   96:	CHECK_STR(row(2), "    gh");
+       1*:   97:	CHECK_STR(row(3), "      ij");
+        1:   98:	reset(20, 4);
+        1:   99:	feedn("a\0b\177c\005d\021e\023f", 11);
+       1*:  100:	CHECK_STR(row(0), "abcdef");
+       1*:  101:	CHECK_INT(rec.bell, 0);
+        1:  102:	feed("\a\a");
+       1*:  103:	CHECK_INT(rec.bell, 2);
+        1:  104:}
+------------------
+t_reg_basic_control_characters:
+        1:   84:TEST(basic_control_characters)
+------------------
+        -:  105:
+        2:  106:TEST(basic_tabs)
+        -:  107:{
+        1:  108:	reset(40, 3);
+        1:  109:	feed("\tA\tB\t\tC");
+       1*:  110:	CHECK_INT(cell(8, 0)->u, 'A');
+       1*:  111:	CHECK_INT(cell(16, 0)->u, 'B');
+       1*:  112:	CHECK_INT(cell(32, 0)->u, 'C');
+        -:  113:	/* the last column is the last stop */
+        1:  114:	feed("\t\t\t");
+       1*:  115:	CHECK_INT(term.c.x, 39);
+        -:  116:
+        -:  117:	/* forward and backward by count */
+        1:  118:	feed("\r\033[2I");
+       1*:  119:	CHECK_INT(term.c.x, 16);
+        1:  120:	feed("\033[Z");
+       1*:  121:	CHECK_INT(term.c.x, 8);
+        1:  122:	feed("\033[5Z");
+       1*:  123:	CHECK_INT(term.c.x, 0);
+        -:  124:
+        -:  125:	/* own stops */
+        1:  126:	feed("\033[3g\033[1;5H\033H\033[1;12H\033H\r\t");
+       1*:  127:	CHECK_INT(term.c.x, 4);
+        1:  128:	feed("\t");
+       1*:  129:	CHECK_INT(term.c.x, 11);
+        1:  130:	feed("\033[g\r\t\t");
+       1*:  131:	CHECK_INT(term.c.x, 39);
+        1:  132:	feed("\r\t");
+       1*:  133:	CHECK_INT(term.c.x, 4);
+        1:  134:}
+------------------
+basic_tabs:
+        1:  106:TEST(basic_tabs)
+        -:  107:{
+        1:  108:	reset(40, 3);
+        1:  109:	feed("\tA\tB\t\tC");
+       1*:  110:	CHECK_INT(cell(8, 0)->u, 'A');
+       1*:  111:	CHECK_INT(cell(16, 0)->u, 'B');
+       1*:  112:	CHECK_INT(cell(32, 0)->u, 'C');
+        -:  113:	/* the last column is the last stop */
+        1:  114:	feed("\t\t\t");
+       1*:  115:	CHECK_INT(term.c.x, 39);
+        -:  116:
+        -:  117:	/* forward and backward by count */
+        1:  118:	feed("\r\033[2I");
+       1*:  119:	CHECK_INT(term.c.x, 16);
+        1:  120:	feed("\033[Z");
+       1*:  121:	CHECK_INT(term.c.x, 8);
+        1:  122:	feed("\033[5Z");
+       1*:  123:	CHECK_INT(term.c.x, 0);
+        -:  124:
+        -:  125:	/* own stops */
+        1:  126:	feed("\033[3g\033[1;5H\033H\033[1;12H\033H\r\t");
+       1*:  127:	CHECK_INT(term.c.x, 4);
+        1:  128:	feed("\t");
+       1*:  129:	CHECK_INT(term.c.x, 11);
+        1:  130:	feed("\033[g\r\t\t");
+       1*:  131:	CHECK_INT(term.c.x, 39);
+        1:  132:	feed("\r\t");
+       1*:  133:	CHECK_INT(term.c.x, 4);
+        1:  134:}
+------------------
+t_reg_basic_tabs:
+        1:  106:TEST(basic_tabs)
+------------------
+        -:  135:
+        2:  136:TEST(basic_cursor_movement)
+        -:  137:{
+        1:  138:	reset(20, 10);
+        1:  139:	feed("\033[5;8H");
+       1*:  140:	CHECK_INT(term.c.x, 7);
+       1*:  141:	CHECK_INT(term.c.y, 4);
+        1:  142:	feed("\033[A");
+       1*:  143:	CHECK_INT(term.c.y, 3);
+        1:  144:	feed("\033[2B");
+       1*:  145:	CHECK_INT(term.c.y, 5);
+        1:  146:	feed("\033[3C");
+       1*:  147:	CHECK_INT(term.c.x, 10);
+        1:  148:	feed("\033[4D");
+       1*:  149:	CHECK_INT(term.c.x, 6);
+        1:  150:	feed("\033[0C");                /* 0 is 1 */
+       1*:  151:	CHECK_INT(term.c.x, 7);
+        1:  152:	feed("\033[2E");
+       1*:  153:	CHECK_INT(term.c.x, 0);
+       1*:  154:	CHECK_INT(term.c.y, 7);
+        1:  155:	feed("\033[5C\033[3F");
+       1*:  156:	CHECK_INT(term.c.x, 0);
+       1*:  157:	CHECK_INT(term.c.y, 4);
+        1:  158:	feed("\033[12G");
+       1*:  159:	CHECK_INT(term.c.x, 11);
+        1:  160:	feed("\033[3d");
+       1*:  161:	CHECK_INT(term.c.y, 2);
+       1*:  162:	CHECK_INT(term.c.x, 11);
+        1:  163:	feed("\033[4`");
+       1*:  164:	CHECK_INT(term.c.x, 3);
+        1:  165:	feed("\033[9;2f");
+       1*:  166:	CHECK_INT(term.c.x, 1);
+       1*:  167:	CHECK_INT(term.c.y, 8);
+        1:  168:	feed("\033[H");
+       1*:  169:	CHECK_INT(term.c.x, 0);
+       1*:  170:	CHECK_INT(term.c.y, 0);
+        -:  171:
+        -:  172:	/* the screen is the limit */
+        1:  173:	feed("\033[99A\033[99D");
+       1*:  174:	CHECK_INT(term.c.x, 0);
+       1*:  175:	CHECK_INT(term.c.y, 0);
+        1:  176:	feed("\033[99B\033[99C");
+       1*:  177:	CHECK_INT(term.c.x, 19);
+       1*:  178:	CHECK_INT(term.c.y, 9);
+        1:  179:	feed("\033[99;99H");
+       1*:  180:	CHECK_INT(term.c.x, 19);
+       1*:  181:	CHECK_INT(term.c.y, 9);
+        1:  182:}
+------------------
+basic_cursor_movement:
+        1:  136:TEST(basic_cursor_movement)
+        -:  137:{
+        1:  138:	reset(20, 10);
+        1:  139:	feed("\033[5;8H");
+       1*:  140:	CHECK_INT(term.c.x, 7);
+       1*:  141:	CHECK_INT(term.c.y, 4);
+        1:  142:	feed("\033[A");
+       1*:  143:	CHECK_INT(term.c.y, 3);
+        1:  144:	feed("\033[2B");
+       1*:  145:	CHECK_INT(term.c.y, 5);
+        1:  146:	feed("\033[3C");
+       1*:  147:	CHECK_INT(term.c.x, 10);
+        1:  148:	feed("\033[4D");
+       1*:  149:	CHECK_INT(term.c.x, 6);
+        1:  150:	feed("\033[0C");                /* 0 is 1 */
+       1*:  151:	CHECK_INT(term.c.x, 7);
+        1:  152:	feed("\033[2E");
+       1*:  153:	CHECK_INT(term.c.x, 0);
+       1*:  154:	CHECK_INT(term.c.y, 7);
+        1:  155:	feed("\033[5C\033[3F");
+       1*:  156:	CHECK_INT(term.c.x, 0);
+       1*:  157:	CHECK_INT(term.c.y, 4);
+        1:  158:	feed("\033[12G");
+       1*:  159:	CHECK_INT(term.c.x, 11);
+        1:  160:	feed("\033[3d");
+       1*:  161:	CHECK_INT(term.c.y, 2);
+       1*:  162:	CHECK_INT(term.c.x, 11);
+        1:  163:	feed("\033[4`");
+       1*:  164:	CHECK_INT(term.c.x, 3);
+        1:  165:	feed("\033[9;2f");
+       1*:  166:	CHECK_INT(term.c.x, 1);
+       1*:  167:	CHECK_INT(term.c.y, 8);
+        1:  168:	feed("\033[H");
+       1*:  169:	CHECK_INT(term.c.x, 0);
+       1*:  170:	CHECK_INT(term.c.y, 0);
+        -:  171:
+        -:  172:	/* the screen is the limit */
+        1:  173:	feed("\033[99A\033[99D");
+       1*:  174:	CHECK_INT(term.c.x, 0);
+       1*:  175:	CHECK_INT(term.c.y, 0);
+        1:  176:	feed("\033[99B\033[99C");
+       1*:  177:	CHECK_INT(term.c.x, 19);
+       1*:  178:	CHECK_INT(term.c.y, 9);
+        1:  179:	feed("\033[99;99H");
+       1*:  180:	CHECK_INT(term.c.x, 19);
+       1*:  181:	CHECK_INT(term.c.y, 9);
+        1:  182:}
+------------------
+t_reg_basic_cursor_movement:
+        1:  136:TEST(basic_cursor_movement)
+------------------
+        -:  183:
+        2:  184:TEST(basic_save_and_restore_cursor)
+        -:  185:{
+        1:  186:	reset(20, 10);
+        1:  187:	feed("\033[3;4H\033[1;31m\0337\033[H\033[0mA\0338B");
+       1*:  188:	CHECK_INT(cell(3, 2)->u, 'B');
+       1*:  189:	CHECK_INT(cell(3, 2)->fg, 1);
+       1*:  190:	CHECK_INT(cell(3, 2)->mode, ATTR_BOLD);
+        1:  191:	feed("\033[5;6H\033[s\033[H\033[uC");
+       1*:  192:	CHECK_INT(cell(5, 4)->u, 'C');
+        1:  193:}
+------------------
+basic_save_and_restore_cursor:
+        1:  184:TEST(basic_save_and_restore_cursor)
+        -:  185:{
+        1:  186:	reset(20, 10);
+        1:  187:	feed("\033[3;4H\033[1;31m\0337\033[H\033[0mA\0338B");
+       1*:  188:	CHECK_INT(cell(3, 2)->u, 'B');
+       1*:  189:	CHECK_INT(cell(3, 2)->fg, 1);
+       1*:  190:	CHECK_INT(cell(3, 2)->mode, ATTR_BOLD);
+        1:  191:	feed("\033[5;6H\033[s\033[H\033[uC");
+       1*:  192:	CHECK_INT(cell(5, 4)->u, 'C');
+        1:  193:}
+------------------
+t_reg_basic_save_and_restore_cursor:
+        1:  184:TEST(basic_save_and_restore_cursor)
+------------------
+        -:  194:
+        -:  195:/* scrolling */
+        2:  196:TEST(basic_scroll_at_bottom)
+        -:  197:{
+        1:  198:	letters(10, 3);
+        1:  199:	feed("\r\nd");
+       1*:  200:	CHECK_STR(row(0), "b");
+       1*:  201:	CHECK_STR(row(1), "c");
+       1*:  202:	CHECK_STR(row(2), "d");
+       1*:  203:	CHECK_INT(term.c.y, 2);
+        1:  204:}
+------------------
+basic_scroll_at_bottom:
+        1:  196:TEST(basic_scroll_at_bottom)
+        -:  197:{
+        1:  198:	letters(10, 3);
+        1:  199:	feed("\r\nd");
+       1*:  200:	CHECK_STR(row(0), "b");
+       1*:  201:	CHECK_STR(row(1), "c");
+       1*:  202:	CHECK_STR(row(2), "d");
+       1*:  203:	CHECK_INT(term.c.y, 2);
+        1:  204:}
+------------------
+t_reg_basic_scroll_at_bottom:
+        1:  196:TEST(basic_scroll_at_bottom)
+------------------
+        -:  205:
+        2:  206:TEST(basic_scroll_region)
+        -:  207:{
+        1:  208:	letters(10, 5);
+        1:  209:	feed("\033[2;4r");
+        -:  210:	/* setting the region homes the cursor */
+       1*:  211:	CHECK_INT(term.c.x, 0);
+       1*:  212:	CHECK_INT(term.c.y, 0);
+        1:  213:	feed("\033[4;1H\n");
+       1*:  214:	CHECK_STR(row(0), "a");
+       1*:  215:	CHECK_STR(row(1), "c");
+       1*:  216:	CHECK_STR(row(2), "d");
+       1*:  217:	CHECK_STR(row(3), "");
+       1*:  218:	CHECK_STR(row(4), "e");
+       1*:  219:	CHECK_INT(term.c.y, 3);
+        -:  220:
+        -:  221:	/* reverse index at its top */
+        1:  222:	feed("\033[2;1H\033M");
+       1*:  223:	CHECK_STR(row(1), "");
+       1*:  224:	CHECK_STR(row(2), "c");
+       1*:  225:	CHECK_STR(row(3), "d");
+       1*:  226:	CHECK_STR(row(4), "e");
+        -:  227:
+        -:  228:	/* outside the region nothing scrolls */
+        1:  229:	feed("\033[5;1H\n\n");
+       1*:  230:	CHECK_STR(row(4), "e");
+       1*:  231:	CHECK_INT(term.c.y, 4);
+        1:  232:	feed("\033[1;1H\033M");
+       1*:  233:	CHECK_STR(row(0), "a");
+        -:  234:
+        -:  235:	/* a bad region is ignored or put in order */
+        1:  236:	feed("\033[r");
+       1*:  237:	CHECK_INT(term.top, 0);
+       1*:  238:	CHECK_INT(term.bot, 4);
+        1:  239:	feed("\033[4;2r");
+       1*:  240:	CHECK_INT(term.top, 1);
+       1*:  241:	CHECK_INT(term.bot, 3);
+        1:  242:}
+------------------
+basic_scroll_region:
+        1:  206:TEST(basic_scroll_region)
+        -:  207:{
+        1:  208:	letters(10, 5);
+        1:  209:	feed("\033[2;4r");
+        -:  210:	/* setting the region homes the cursor */
+       1*:  211:	CHECK_INT(term.c.x, 0);
+       1*:  212:	CHECK_INT(term.c.y, 0);
+        1:  213:	feed("\033[4;1H\n");
+       1*:  214:	CHECK_STR(row(0), "a");
+       1*:  215:	CHECK_STR(row(1), "c");
+       1*:  216:	CHECK_STR(row(2), "d");
+       1*:  217:	CHECK_STR(row(3), "");
+       1*:  218:	CHECK_STR(row(4), "e");
+       1*:  219:	CHECK_INT(term.c.y, 3);
+        -:  220:
+        -:  221:	/* reverse index at its top */
+        1:  222:	feed("\033[2;1H\033M");
+       1*:  223:	CHECK_STR(row(1), "");
+       1*:  224:	CHECK_STR(row(2), "c");
+       1*:  225:	CHECK_STR(row(3), "d");
+       1*:  226:	CHECK_STR(row(4), "e");
+        -:  227:
+        -:  228:	/* outside the region nothing scrolls */
+        1:  229:	feed("\033[5;1H\n\n");
+       1*:  230:	CHECK_STR(row(4), "e");
+       1*:  231:	CHECK_INT(term.c.y, 4);
+        1:  232:	feed("\033[1;1H\033M");
+       1*:  233:	CHECK_STR(row(0), "a");
+        -:  234:
+        -:  235:	/* a bad region is ignored or put in order */
+        1:  236:	feed("\033[r");
+       1*:  237:	CHECK_INT(term.top, 0);
+       1*:  238:	CHECK_INT(term.bot, 4);
+        1:  239:	feed("\033[4;2r");
+       1*:  240:	CHECK_INT(term.top, 1);
+       1*:  241:	CHECK_INT(term.bot, 3);
+        1:  242:}
+------------------
+t_reg_basic_scroll_region:
+        1:  206:TEST(basic_scroll_region)
+------------------
+        -:  243:
+        2:  244:TEST(basic_scroll_up_and_down)
+        -:  245:{
+        1:  246:	letters(10, 5);
+        1:  247:	feed("\033[2S");
+       1*:  248:	CHECK_STR(row(0), "c");
+       1*:  249:	CHECK_STR(row(2), "e");
+       1*:  250:	CHECK_STR(row(3), "");
+        1:  251:	feed("\033[T");
+       1*:  252:	CHECK_STR(row(0), "");
+       1*:  253:	CHECK_STR(row(1), "c");
+       1*:  254:	CHECK_STR(row(3), "e");
+        -:  255:	/* more than there is */
+        1:  256:	feed("\033[99S");
+       1*:  257:	CHECK_STR(row(0), "");
+       1*:  258:	CHECK_STR(row(4), "");
+        1:  259:}
+------------------
+basic_scroll_up_and_down:
+        1:  244:TEST(basic_scroll_up_and_down)
+        -:  245:{
+        1:  246:	letters(10, 5);
+        1:  247:	feed("\033[2S");
+       1*:  248:	CHECK_STR(row(0), "c");
+       1*:  249:	CHECK_STR(row(2), "e");
+       1*:  250:	CHECK_STR(row(3), "");
+        1:  251:	feed("\033[T");
+       1*:  252:	CHECK_STR(row(0), "");
+       1*:  253:	CHECK_STR(row(1), "c");
+       1*:  254:	CHECK_STR(row(3), "e");
+        -:  255:	/* more than there is */
+        1:  256:	feed("\033[99S");
+       1*:  257:	CHECK_STR(row(0), "");
+       1*:  258:	CHECK_STR(row(4), "");
+        1:  259:}
+------------------
+t_reg_basic_scroll_up_and_down:
+        1:  244:TEST(basic_scroll_up_and_down)
+------------------
+        -:  260:
+        2:  261:TEST(basic_origin_mode)
+        -:  262:{
+        1:  263:	reset(10, 6);
+        1:  264:	feed("\033[2;4r\033[?6h\033[1;1HX");
+       1*:  265:	CHECK_INT(cell(0, 1)->u, 'X');
+        1:  266:	feed("\033[99;1HY");
+       1*:  267:	CHECK_INT(cell(0, 3)->u, 'Y');
+        1:  268:	feed("\033[99A");
+       1*:  269:	CHECK_INT(term.c.y, 1);
+        1:  270:	feed("\033[?6l\033[1;1HZ");
+       1*:  271:	CHECK_INT(cell(0, 0)->u, 'Z');
+        1:  272:}
+------------------
+basic_origin_mode:
+        1:  261:TEST(basic_origin_mode)
+        -:  262:{
+        1:  263:	reset(10, 6);
+        1:  264:	feed("\033[2;4r\033[?6h\033[1;1HX");
+       1*:  265:	CHECK_INT(cell(0, 1)->u, 'X');
+        1:  266:	feed("\033[99;1HY");
+       1*:  267:	CHECK_INT(cell(0, 3)->u, 'Y');
+        1:  268:	feed("\033[99A");
+       1*:  269:	CHECK_INT(term.c.y, 1);
+        1:  270:	feed("\033[?6l\033[1;1HZ");
+       1*:  271:	CHECK_INT(cell(0, 0)->u, 'Z');
+        1:  272:}
+------------------
+t_reg_basic_origin_mode:
+        1:  261:TEST(basic_origin_mode)
+------------------
+        -:  273:
+        2:  274:TEST(basic_index_next_line_reverse_index)
+        -:  275:{
+        1:  276:	reset(10, 3);
+        1:  277:	feed("ab\033Dcd\033Eef\033Mgh");
+       1*:  278:	CHECK_STR(row(0), "ab");
+       1*:  279:	CHECK_STR(row(1), "  gh");
+       1*:  280:	CHECK_STR(row(2), "ef");
+        -:  281:	/* at the edges they scroll */
+        1:  282:	letters(10, 3);
+        1:  283:	feed("\033D");
+       1*:  284:	CHECK_STR(row(0), "b");
+       1*:  285:	CHECK_STR(row(2), "");
+        1:  286:	feed("\033[H\033M");
+       1*:  287:	CHECK_STR(row(0), "");
+       1*:  288:	CHECK_STR(row(1), "b");
+        1:  289:}
+------------------
+basic_index_next_line_reverse_index:
+        1:  274:TEST(basic_index_next_line_reverse_index)
+        -:  275:{
+        1:  276:	reset(10, 3);
+        1:  277:	feed("ab\033Dcd\033Eef\033Mgh");
+       1*:  278:	CHECK_STR(row(0), "ab");
+       1*:  279:	CHECK_STR(row(1), "  gh");
+       1*:  280:	CHECK_STR(row(2), "ef");
+        -:  281:	/* at the edges they scroll */
+        1:  282:	letters(10, 3);
+        1:  283:	feed("\033D");
+       1*:  284:	CHECK_STR(row(0), "b");
+       1*:  285:	CHECK_STR(row(2), "");
+        1:  286:	feed("\033[H\033M");
+       1*:  287:	CHECK_STR(row(0), "");
+       1*:  288:	CHECK_STR(row(1), "b");
+        1:  289:}
+------------------
+t_reg_basic_index_next_line_reverse_index:
+        1:  274:TEST(basic_index_next_line_reverse_index)
+------------------
+        -:  290:
+        -:  291:/* erasing, inserting, deleting */
+        2:  292:TEST(basic_erase_in_display)
+        -:  293:{
+        1:  294:	reset(5, 3);
+        1:  295:	feed("aaaaabbbbbccccc\033[2;3H\033[J");
+       1*:  296:	CHECK_STR(row(0), "aaaaa");
+       1*:  297:	CHECK_STR(row(1), "bb");
+       1*:  298:	CHECK_STR(row(2), "");
+       1*:  299:	CHECK_INT(term.c.x, 2);
+       1*:  300:	CHECK_INT(term.c.y, 1);
+        -:  301:
+        1:  302:	reset(5, 3);
+        1:  303:	feed("aaaaabbbbbccccc\033[2;3H\033[1J");
+       1*:  304:	CHECK_STR(row(0), "");
+       1*:  305:	CHECK_STR(row(1), "   bb");
+       1*:  306:	CHECK_STR(row(2), "ccccc");
+        -:  307:
+        1:  308:	reset(5, 3);
+        1:  309:	feed("aaaaabbbbbccccc\033[2;3H\033[2J");
+       1*:  310:	CHECK_STR(row(0), "");
+       1*:  311:	CHECK_STR(row(1), "");
+       1*:  312:	CHECK_STR(row(2), "");
+       1*:  313:	CHECK_INT(term.c.x, 2);
+       1*:  314:	CHECK_INT(term.c.y, 1);
+        1:  315:}
+------------------
+basic_erase_in_display:
+        1:  292:TEST(basic_erase_in_display)
+        -:  293:{
+        1:  294:	reset(5, 3);
+        1:  295:	feed("aaaaabbbbbccccc\033[2;3H\033[J");
+       1*:  296:	CHECK_STR(row(0), "aaaaa");
+       1*:  297:	CHECK_STR(row(1), "bb");
+       1*:  298:	CHECK_STR(row(2), "");
+       1*:  299:	CHECK_INT(term.c.x, 2);
+       1*:  300:	CHECK_INT(term.c.y, 1);
+        -:  301:
+        1:  302:	reset(5, 3);
+        1:  303:	feed("aaaaabbbbbccccc\033[2;3H\033[1J");
+       1*:  304:	CHECK_STR(row(0), "");
+       1*:  305:	CHECK_STR(row(1), "   bb");
+       1*:  306:	CHECK_STR(row(2), "ccccc");
+        -:  307:
+        1:  308:	reset(5, 3);
+        1:  309:	feed("aaaaabbbbbccccc\033[2;3H\033[2J");
+       1*:  310:	CHECK_STR(row(0), "");
+       1*:  311:	CHECK_STR(row(1), "");
+       1*:  312:	CHECK_STR(row(2), "");
+       1*:  313:	CHECK_INT(term.c.x, 2);
+       1*:  314:	CHECK_INT(term.c.y, 1);
+        1:  315:}
+------------------
+t_reg_basic_erase_in_display:
+        1:  292:TEST(basic_erase_in_display)
+------------------
+        -:  316:
+        2:  317:TEST(basic_erase_in_line)
+        -:  318:{
+        1:  319:	reset(10, 3);
+        1:  320:	feed("abcdefghij\033[1;4H\033[K");
+       1*:  321:	CHECK_STR(row(0), "abc");
+        1:  322:	feed("\rabcdefghij\033[1;4H\033[1K");
+       1*:  323:	CHECK_STR(row(0), "    efghij");
+        1:  324:	feed("\033[2K");
+       1*:  325:	CHECK_STR(row(0), "");
+       1*:  326:	CHECK_INT(term.c.x, 3);
+        1:  327:}
+------------------
+basic_erase_in_line:
+        1:  317:TEST(basic_erase_in_line)
+        -:  318:{
+        1:  319:	reset(10, 3);
+        1:  320:	feed("abcdefghij\033[1;4H\033[K");
+       1*:  321:	CHECK_STR(row(0), "abc");
+        1:  322:	feed("\rabcdefghij\033[1;4H\033[1K");
+       1*:  323:	CHECK_STR(row(0), "    efghij");
+        1:  324:	feed("\033[2K");
+       1*:  325:	CHECK_STR(row(0), "");
+       1*:  326:	CHECK_INT(term.c.x, 3);
+        1:  327:}
+------------------
+t_reg_basic_erase_in_line:
+        1:  317:TEST(basic_erase_in_line)
+------------------
+        -:  328:
+        2:  329:TEST(basic_erase_takes_current_background)
+        -:  330:{
+        1:  331:	reset(10, 3);
+        1:  332:	feed("abc\033[44m\033[K\033[2;1H\033[2X\033[3;1H\033[J");
+       1*:  333:	CHECK_INT(cell(2, 0)->bg, defaultbg);
+       1*:  334:	CHECK_INT(cell(3, 0)->bg, 4);
+       1*:  335:	CHECK_INT(cell(9, 0)->bg, 4);
+       1*:  336:	CHECK_INT(cell(1, 1)->bg, 4);
+       1*:  337:	CHECK_INT(cell(2, 1)->bg, defaultbg);
+       1*:  338:	CHECK_INT(cell(9, 2)->bg, 4);
+        -:  339:	/* but no other attribute */
+        1:  340:	feed("\033[0;1;4;7m\033[1;1H\033[K");
+       1*:  341:	CHECK_INT(cell(0, 0)->mode, 0);
+        1:  342:}
+------------------
+basic_erase_takes_current_background:
+        1:  329:TEST(basic_erase_takes_current_background)
+        -:  330:{
+        1:  331:	reset(10, 3);
+        1:  332:	feed("abc\033[44m\033[K\033[2;1H\033[2X\033[3;1H\033[J");
+       1*:  333:	CHECK_INT(cell(2, 0)->bg, defaultbg);
+       1*:  334:	CHECK_INT(cell(3, 0)->bg, 4);
+       1*:  335:	CHECK_INT(cell(9, 0)->bg, 4);
+       1*:  336:	CHECK_INT(cell(1, 1)->bg, 4);
+       1*:  337:	CHECK_INT(cell(2, 1)->bg, defaultbg);
+       1*:  338:	CHECK_INT(cell(9, 2)->bg, 4);
+        -:  339:	/* but no other attribute */
+        1:  340:	feed("\033[0;1;4;7m\033[1;1H\033[K");
+       1*:  341:	CHECK_INT(cell(0, 0)->mode, 0);
+        1:  342:}
+------------------
+t_reg_basic_erase_takes_current_background:
+        1:  329:TEST(basic_erase_takes_current_background)
+------------------
+        -:  343:
+        2:  344:TEST(basic_erase_delete_insert_characters)
+        -:  345:{
+        1:  346:	reset(10, 3);
+        1:  347:	feed("abcdefgh\033[1;3H\033[2X");
+       1*:  348:	CHECK_STR(row(0), "ab  efgh");
+       1*:  349:	CHECK_INT(term.c.x, 2);
+        1:  350:	feed("\033[3P");
+       1*:  351:	CHECK_STR(row(0), "abfgh");
+        1:  352:	feed("\033[2@");
+       1*:  353:	CHECK_STR(row(0), "ab  fgh");
+        1:  354:	feed("\033[99P");
+       1*:  355:	CHECK_STR(row(0), "ab");
+        1:  356:	feed("XYZ\033[1;2H\033[99@");
+       1*:  357:	CHECK_STR(row(0), "a");
+        1:  358:	feed("\rabcdefghij\033[1;9H\033[99X");
+       1*:  359:	CHECK_STR(row(0), "abcdefgh");
+        1:  360:}
+------------------
+basic_erase_delete_insert_characters:
+        1:  344:TEST(basic_erase_delete_insert_characters)
+        -:  345:{
+        1:  346:	reset(10, 3);
+        1:  347:	feed("abcdefgh\033[1;3H\033[2X");
+       1*:  348:	CHECK_STR(row(0), "ab  efgh");
+       1*:  349:	CHECK_INT(term.c.x, 2);
+        1:  350:	feed("\033[3P");
+       1*:  351:	CHECK_STR(row(0), "abfgh");
+        1:  352:	feed("\033[2@");
+       1*:  353:	CHECK_STR(row(0), "ab  fgh");
+        1:  354:	feed("\033[99P");
+       1*:  355:	CHECK_STR(row(0), "ab");
+        1:  356:	feed("XYZ\033[1;2H\033[99@");
+       1*:  357:	CHECK_STR(row(0), "a");
+        1:  358:	feed("\rabcdefghij\033[1;9H\033[99X");
+       1*:  359:	CHECK_STR(row(0), "abcdefgh");
+        1:  360:}
+------------------
+t_reg_basic_erase_delete_insert_characters:
+        1:  344:TEST(basic_erase_delete_insert_characters)
+------------------
+        -:  361:
+        2:  362:TEST(basic_insert_and_delete_lines)
+        -:  363:{
+        1:  364:	letters(10, 5);
+        1:  365:	feed("\033[2;3H\033[2L");
+       1*:  366:	CHECK_STR(row(0), "a");
+       1*:  367:	CHECK_STR(row(1), "");
+       1*:  368:	CHECK_STR(row(2), "");
+       1*:  369:	CHECK_STR(row(3), "b");
+       1*:  370:	CHECK_STR(row(4), "c");
+        1:  371:	feed("\033[M");
+       1*:  372:	CHECK_STR(row(1), "");
+       1*:  373:	CHECK_STR(row(2), "b");
+       1*:  374:	CHECK_STR(row(3), "c");
+       1*:  375:	CHECK_STR(row(4), "");
+        -:  376:
+        -:  377:	/* only inside the scroll region */
+        1:  378:	letters(10, 5);
+        1:  379:	feed("\033[2;3r\033[2;1H\033[L");
+       1*:  380:	CHECK_STR(row(1), "");
+       1*:  381:	CHECK_STR(row(2), "b");
+       1*:  382:	CHECK_STR(row(3), "d");
+        1:  383:	feed("\033[5;1H\033[L\033[M");
+       1*:  384:	CHECK_STR(row(4), "e");
+        1:  385:	feed("\033[2;1H\033[99M");
+       1*:  386:	CHECK_STR(row(1), "");
+       1*:  387:	CHECK_STR(row(2), "");
+       1*:  388:	CHECK_STR(row(3), "d");
+        1:  389:}
+------------------
+basic_insert_and_delete_lines:
+        1:  362:TEST(basic_insert_and_delete_lines)
+        -:  363:{
+        1:  364:	letters(10, 5);
+        1:  365:	feed("\033[2;3H\033[2L");
+       1*:  366:	CHECK_STR(row(0), "a");
+       1*:  367:	CHECK_STR(row(1), "");
+       1*:  368:	CHECK_STR(row(2), "");
+       1*:  369:	CHECK_STR(row(3), "b");
+       1*:  370:	CHECK_STR(row(4), "c");
+        1:  371:	feed("\033[M");
+       1*:  372:	CHECK_STR(row(1), "");
+       1*:  373:	CHECK_STR(row(2), "b");
+       1*:  374:	CHECK_STR(row(3), "c");
+       1*:  375:	CHECK_STR(row(4), "");
+        -:  376:
+        -:  377:	/* only inside the scroll region */
+        1:  378:	letters(10, 5);
+        1:  379:	feed("\033[2;3r\033[2;1H\033[L");
+       1*:  380:	CHECK_STR(row(1), "");
+       1*:  381:	CHECK_STR(row(2), "b");
+       1*:  382:	CHECK_STR(row(3), "d");
+        1:  383:	feed("\033[5;1H\033[L\033[M");
+       1*:  384:	CHECK_STR(row(4), "e");
+        1:  385:	feed("\033[2;1H\033[99M");
+       1*:  386:	CHECK_STR(row(1), "");
+       1*:  387:	CHECK_STR(row(2), "");
+       1*:  388:	CHECK_STR(row(3), "d");
+        1:  389:}
+------------------
+t_reg_basic_insert_and_delete_lines:
+        1:  362:TEST(basic_insert_and_delete_lines)
+------------------
+        -:  390:
+        2:  391:TEST(basic_insert_mode)
+        -:  392:{
+        1:  393:	reset(10, 3);
+        1:  394:	feed("abc\033[1;1H\033[4hXY\033[4lZ");
+       1*:  395:	CHECK_STR(row(0), "XYZbc");
+        -:  396:	/* what is pushed over the edge is gone */
+        1:  397:	feed("\r\033[4h1234567\033[4l");
+       1*:  398:	CHECK_STR(row(0), "1234567XYZ");
+       1*:  399:	CHECK_STR(row(1), "");
+        1:  400:}
+------------------
+basic_insert_mode:
+        1:  391:TEST(basic_insert_mode)
+        -:  392:{
+        1:  393:	reset(10, 3);
+        1:  394:	feed("abc\033[1;1H\033[4hXY\033[4lZ");
+       1*:  395:	CHECK_STR(row(0), "XYZbc");
+        -:  396:	/* what is pushed over the edge is gone */
+        1:  397:	feed("\r\033[4h1234567\033[4l");
+       1*:  398:	CHECK_STR(row(0), "1234567XYZ");
+       1*:  399:	CHECK_STR(row(1), "");
+        1:  400:}
+------------------
+t_reg_basic_insert_mode:
+        1:  391:TEST(basic_insert_mode)
+------------------
+        -:  401:
+        -:  402:/* wide characters */
+        2:  403:TEST(basic_wide_character)
+        -:  404:{
+        1:  405:	reset(10, 3);
+        1:  406:	feed("\344\270\255a");
+       1*:  407:	CHECK_INT(cell(0, 0)->u, 0x4e2d);
+       1*:  408:	CHECK(cell(0, 0)->mode & ATTR_WIDE);
+       1*:  409:	CHECK_INT(cell(1, 0)->mode, ATTR_WDUMMY);
+       1*:  410:	CHECK_INT(cell(2, 0)->u, 'a');
+       1*:  411:	CHECK_INT(term.c.x, 3);
+        1:  412:}
+------------------
+basic_wide_character:
+        1:  403:TEST(basic_wide_character)
+        -:  404:{
+        1:  405:	reset(10, 3);
+        1:  406:	feed("\344\270\255a");
+       1*:  407:	CHECK_INT(cell(0, 0)->u, 0x4e2d);
+       1*:  408:	CHECK(cell(0, 0)->mode & ATTR_WIDE);
+       1*:  409:	CHECK_INT(cell(1, 0)->mode, ATTR_WDUMMY);
+       1*:  410:	CHECK_INT(cell(2, 0)->u, 'a');
+       1*:  411:	CHECK_INT(term.c.x, 3);
+        1:  412:}
+------------------
+t_reg_basic_wide_character:
+        1:  403:TEST(basic_wide_character)
+------------------
+        -:  413:
+        2:  414:TEST(basic_overwriting_half_a_wide_character)
+        -:  415:{
+        1:  416:	reset(10, 3);
+        1:  417:	feed("\344\270\255a\rx");
+       1*:  418:	CHECK_STR(row(0), "x a");
+       1*:  419:	CHECK(widecellsok());
+        -:  420:
+        1:  421:	reset(10, 3);
+        1:  422:	feed("\344\270\255a\033[1;2Hy");
+       1*:  423:	CHECK_STR(row(0), " ya");
+       1*:  424:	CHECK(widecellsok());
+        -:  425:
+        -:  426:	/* a wide one over the second half of another */
+        1:  427:	reset(10, 3);
+        1:  428:	feed("\344\270\255\344\270\255\033[1;2H\346\226\207");
+       1*:  429:	CHECK_STR(row(0), " \346\226\207");
+       1*:  430:	CHECK(widecellsok());
+        1:  431:}
+------------------
+basic_overwriting_half_a_wide_character:
+        1:  414:TEST(basic_overwriting_half_a_wide_character)
+        -:  415:{
+        1:  416:	reset(10, 3);
+        1:  417:	feed("\344\270\255a\rx");
+       1*:  418:	CHECK_STR(row(0), "x a");
+       1*:  419:	CHECK(widecellsok());
+        -:  420:
+        1:  421:	reset(10, 3);
+        1:  422:	feed("\344\270\255a\033[1;2Hy");
+       1*:  423:	CHECK_STR(row(0), " ya");
+       1*:  424:	CHECK(widecellsok());
+        -:  425:
+        -:  426:	/* a wide one over the second half of another */
+        1:  427:	reset(10, 3);
+        1:  428:	feed("\344\270\255\344\270\255\033[1;2H\346\226\207");
+       1*:  429:	CHECK_STR(row(0), " \346\226\207");
+       1*:  430:	CHECK(widecellsok());
+        1:  431:}
+------------------
+t_reg_basic_overwriting_half_a_wide_character:
+        1:  414:TEST(basic_overwriting_half_a_wide_character)
+------------------
+        -:  432:
+        2:  433:TEST(basic_editing_keeps_wide_cells_paired)
+        -:  434:{
+        -:  435:	/* 0123456789: wide characters at 0-1, 2-3, ..., 8-9 */
+        1:  436:	static const char *wide = "\344\270\255\344\270\255\344\270\255"
+        -:  437:	                          "\344\270\255\344\270\255";
+        1:  438:	static const char *ops[] = {
+        -:  439:		"\033[1;2H\033[K",      /* erase from a second half */
+        -:  440:		"\033[1;4H\033[1K",     /* erase up to a first half */
+        -:  441:		"\033[1;4H\033[X",      /* erase a second half */
+        -:  442:		"\033[1;3H\033[X",      /* erase a first half */
+        -:  443:		"\033[1;4H\033[P",      /* delete a second half */
+        -:  444:		"\033[1;3H\033[P",      /* delete a first half */
+        -:  445:		"\033[1;4H\033[@",      /* insert in the middle of one */
+        -:  446:		"\033[1;3H\033[3@",     /* push one half over the edge */
+        -:  447:		"\033[1;4H\033[4hx\033[4l",
+        -:  448:		"\033[1;3H\033[4hx\033[4l",
+        -:  449:		"\033[1;4H\033[J",
+        -:  450:		"\033[1;4H\033[1J",
+        -:  451:		"\033[1;10Hx",
+        -:  452:		"\033[1;9Hx",
+        -:  453:		"\033[1;4H\033[2b",
+        -:  454:	};
+        1:  455:	char buf[128];
+        1:  456:	size_t i;
+        -:  457:
+       16:  458:	for (i = 0; i < LEN(ops); i++) {
+       15:  459:		reset(10, 3);
+       15:  460:		feed(wide);
+       15:  461:		feed(ops[i]);
+       15:  462:		if (!widecellsok()) {
+    #####:  463:			snprintf(buf, sizeof(buf), "%s", row(0));
+      15*:  464:			T_FAIL("op %zu leaves half a wide character: \"%s\"",
+        -:  465:			       i, buf);
+        -:  466:		}
+        -:  467:	}
+        1:  468:}
+------------------
+basic_editing_keeps_wide_cells_paired:
+        1:  433:TEST(basic_editing_keeps_wide_cells_paired)
+        -:  434:{
+        -:  435:	/* 0123456789: wide characters at 0-1, 2-3, ..., 8-9 */
+        1:  436:	static const char *wide = "\344\270\255\344\270\255\344\270\255"
+        -:  437:	                          "\344\270\255\344\270\255";
+        1:  438:	static const char *ops[] = {
+        -:  439:		"\033[1;2H\033[K",      /* erase from a second half */
+        -:  440:		"\033[1;4H\033[1K",     /* erase up to a first half */
+        -:  441:		"\033[1;4H\033[X",      /* erase a second half */
+        -:  442:		"\033[1;3H\033[X",      /* erase a first half */
+        -:  443:		"\033[1;4H\033[P",      /* delete a second half */
+        -:  444:		"\033[1;3H\033[P",      /* delete a first half */
+        -:  445:		"\033[1;4H\033[@",      /* insert in the middle of one */
+        -:  446:		"\033[1;3H\033[3@",     /* push one half over the edge */
+        -:  447:		"\033[1;4H\033[4hx\033[4l",
+        -:  448:		"\033[1;3H\033[4hx\033[4l",
+        -:  449:		"\033[1;4H\033[J",
+        -:  450:		"\033[1;4H\033[1J",
+        -:  451:		"\033[1;10Hx",
+        -:  452:		"\033[1;9Hx",
+        -:  453:		"\033[1;4H\033[2b",
+        -:  454:	};
+        1:  455:	char buf[128];
+        1:  456:	size_t i;
+        -:  457:
+       16:  458:	for (i = 0; i < LEN(ops); i++) {
+       15:  459:		reset(10, 3);
+       15:  460:		feed(wide);
+       15:  461:		feed(ops[i]);
+       15:  462:		if (!widecellsok()) {
+    #####:  463:			snprintf(buf, sizeof(buf), "%s", row(0));
+      15*:  464:			T_FAIL("op %zu leaves half a wide character: \"%s\"",
+        -:  465:			       i, buf);
+        -:  466:		}
+        -:  467:	}
+        1:  468:}
+------------------
+t_reg_basic_editing_keeps_wide_cells_paired:
+        1:  433:TEST(basic_editing_keeps_wide_cells_paired)
+------------------
+        -:  469:
+        -:  470:/* modes */
+        2:  471:TEST(basic_alternate_screen)
+        -:  472:{
+        1:  473:	reset(10, 3);
+        1:  474:	feed("main\033[?1049halt");
+        -:  475:	/* empty, the cursor stays where it is */
+       1*:  476:	CHECK_STR(row(0), "    alt");
+       1*:  477:	CHECK(term.mode & MODE_ALTSCREEN);
+        1:  478:	feed("\033[?1049l");
+       1*:  479:	CHECK_STR(row(0), "main");
+       1*:  480:	CHECK(!(term.mode & MODE_ALTSCREEN));
+        -:  481:	/* the cursor is back where it was */
+       1*:  482:	CHECK_INT(term.c.x, 4);
+        -:  483:
+        -:  484:	/* entered again it is empty */
+        1:  485:	feed("\033[?1049h");
+       1*:  486:	CHECK_STR(row(0), "");
+        1:  487:	feed("\033[?1049l");
+        -:  488:
+        1:  489:	feed("\033[?47hx\033[?47l");
+       1*:  490:	CHECK_STR(row(0), "main");
+        1:  491:	feed("\033[?1047h\033[?1047l");
+       1*:  492:	CHECK_STR(row(0), "main");
+        -:  493:
+        -:  494:	/* forbidden with -a */
+        1:  495:	allowaltscreen = 0;
+        1:  496:	feed("\033[?1049h");
+       1*:  497:	CHECK(!(term.mode & MODE_ALTSCREEN));
+       1*:  498:	CHECK_STR(row(0), "main");
+        1:  499:	allowaltscreen = 1;
+        1:  500:}
+------------------
+basic_alternate_screen:
+        1:  471:TEST(basic_alternate_screen)
+        -:  472:{
+        1:  473:	reset(10, 3);
+        1:  474:	feed("main\033[?1049halt");
+        -:  475:	/* empty, the cursor stays where it is */
+       1*:  476:	CHECK_STR(row(0), "    alt");
+       1*:  477:	CHECK(term.mode & MODE_ALTSCREEN);
+        1:  478:	feed("\033[?1049l");
+       1*:  479:	CHECK_STR(row(0), "main");
+       1*:  480:	CHECK(!(term.mode & MODE_ALTSCREEN));
+        -:  481:	/* the cursor is back where it was */
+       1*:  482:	CHECK_INT(term.c.x, 4);
+        -:  483:
+        -:  484:	/* entered again it is empty */
+        1:  485:	feed("\033[?1049h");
+       1*:  486:	CHECK_STR(row(0), "");
+        1:  487:	feed("\033[?1049l");
+        -:  488:
+        1:  489:	feed("\033[?47hx\033[?47l");
+       1*:  490:	CHECK_STR(row(0), "main");
+        1:  491:	feed("\033[?1047h\033[?1047l");
+       1*:  492:	CHECK_STR(row(0), "main");
+        -:  493:
+        -:  494:	/* forbidden with -a */
+        1:  495:	allowaltscreen = 0;
+        1:  496:	feed("\033[?1049h");
+       1*:  497:	CHECK(!(term.mode & MODE_ALTSCREEN));
+       1*:  498:	CHECK_STR(row(0), "main");
+        1:  499:	allowaltscreen = 1;
+        1:  500:}
+------------------
+t_reg_basic_alternate_screen:
+        1:  471:TEST(basic_alternate_screen)
+------------------
+        -:  501:
+        2:  502:TEST(basic_modes_reach_the_window)
+        -:  503:{
+        1:  504:	static const struct {
+        -:  505:		const char *set, *clear;
+        -:  506:		int flag;
+        -:  507:	} m[] = {
+        -:  508:		{ "\033[?25l", "\033[?25h", MODE_HIDE },
+        -:  509:		{ "\033[?1h", "\033[?1l", MODE_APPCURSOR },
+        -:  510:		{ "\033=", "\033>", MODE_APPKEYPAD },
+        -:  511:		{ "\033[?5h", "\033[?5l", MODE_REVERSE },
+        -:  512:		{ "\033[?9h", "\033[?9l", MODE_MOUSEX10 },
+        -:  513:		{ "\033[?1000h", "\033[?1000l", MODE_MOUSEBTN },
+        -:  514:		{ "\033[?1002h", "\033[?1002l", MODE_MOUSEMOTION },
+        -:  515:		{ "\033[?1003h", "\033[?1003l", MODE_MOUSEMANY },
+        -:  516:		{ "\033[?1004h", "\033[?1004l", MODE_FOCUS },
+        -:  517:		{ "\033[?1006h", "\033[?1006l", MODE_MOUSESGR },
+        -:  518:		{ "\033[?1034h", "\033[?1034l", MODE_8BIT },
+        -:  519:		{ "\033[?2004h", "\033[?2004l", MODE_BRCKTPASTE },
+        -:  520:		{ "\033[2h", "\033[2l", MODE_KBDLOCK },
+        -:  521:	};
+        1:  522:	size_t i;
+        -:  523:
+       14:  524:	for (i = 0; i < LEN(m); i++) {
+       13:  525:		reset(10, 3);
+       13:  526:		feed(m[i].set);
+      13*:  527:		CHECK(rec.modeset & m[i].flag);
+       13:  528:		rec.modeclear = 0;
+       13:  529:		feed(m[i].clear);
+      13*:  530:		CHECK(rec.modeclear & m[i].flag);
+        -:  531:	}
+        -:  532:	/* several in one sequence */
+        1:  533:	reset(10, 3);
+        1:  534:	feed("\033[?1000;1006;2004h");
+       1*:  535:	CHECK(rec.modeset & MODE_MOUSEBTN);
+       1*:  536:	CHECK(rec.modeset & MODE_MOUSESGR);
+       1*:  537:	CHECK(rec.modeset & MODE_BRCKTPASTE);
+        1:  538:}
+------------------
+basic_modes_reach_the_window:
+        1:  502:TEST(basic_modes_reach_the_window)
+        -:  503:{
+        1:  504:	static const struct {
+        -:  505:		const char *set, *clear;
+        -:  506:		int flag;
+        -:  507:	} m[] = {
+        -:  508:		{ "\033[?25l", "\033[?25h", MODE_HIDE },
+        -:  509:		{ "\033[?1h", "\033[?1l", MODE_APPCURSOR },
+        -:  510:		{ "\033=", "\033>", MODE_APPKEYPAD },
+        -:  511:		{ "\033[?5h", "\033[?5l", MODE_REVERSE },
+        -:  512:		{ "\033[?9h", "\033[?9l", MODE_MOUSEX10 },
+        -:  513:		{ "\033[?1000h", "\033[?1000l", MODE_MOUSEBTN },
+        -:  514:		{ "\033[?1002h", "\033[?1002l", MODE_MOUSEMOTION },
+        -:  515:		{ "\033[?1003h", "\033[?1003l", MODE_MOUSEMANY },
+        -:  516:		{ "\033[?1004h", "\033[?1004l", MODE_FOCUS },
+        -:  517:		{ "\033[?1006h", "\033[?1006l", MODE_MOUSESGR },
+        -:  518:		{ "\033[?1034h", "\033[?1034l", MODE_8BIT },
+        -:  519:		{ "\033[?2004h", "\033[?2004l", MODE_BRCKTPASTE },
+        -:  520:		{ "\033[2h", "\033[2l", MODE_KBDLOCK },
+        -:  521:	};
+        1:  522:	size_t i;
+        -:  523:
+       14:  524:	for (i = 0; i < LEN(m); i++) {
+       13:  525:		reset(10, 3);
+       13:  526:		feed(m[i].set);
+      13*:  527:		CHECK(rec.modeset & m[i].flag);
+       13:  528:		rec.modeclear = 0;
+       13:  529:		feed(m[i].clear);
+      13*:  530:		CHECK(rec.modeclear & m[i].flag);
+        -:  531:	}
+        -:  532:	/* several in one sequence */
+        1:  533:	reset(10, 3);
+        1:  534:	feed("\033[?1000;1006;2004h");
+       1*:  535:	CHECK(rec.modeset & MODE_MOUSEBTN);
+       1*:  536:	CHECK(rec.modeset & MODE_MOUSESGR);
+       1*:  537:	CHECK(rec.modeset & MODE_BRCKTPASTE);
+        1:  538:}
+------------------
+t_reg_basic_modes_reach_the_window:
+        1:  502:TEST(basic_modes_reach_the_window)
+------------------
+        -:  539:
+        2:  540:TEST(basic_newline_mode)
+        -:  541:{
+        1:  542:	reset(10, 3);
+        1:  543:	feed("\033[20hab\ncd");
+       1*:  544:	CHECK_STR(row(1), "cd");
+        -:  545:	/* and the return key sends both */
+        1:  546:	ttywrite("x\ry", 3, 1);
+       1*:  547:	CHECK_STR(ttyout(), "x\r\ny");
+        1:  548:	feed("\033[20l");
+        1:  549:	ttywrite("x\ry", 3, 1);
+       1*:  550:	CHECK_STR(ttyout(), "x\ry");
+        1:  551:}
+------------------
+basic_newline_mode:
+        1:  540:TEST(basic_newline_mode)
+        -:  541:{
+        1:  542:	reset(10, 3);
+        1:  543:	feed("\033[20hab\ncd");
+       1*:  544:	CHECK_STR(row(1), "cd");
+        -:  545:	/* and the return key sends both */
+        1:  546:	ttywrite("x\ry", 3, 1);
+       1*:  547:	CHECK_STR(ttyout(), "x\r\ny");
+        1:  548:	feed("\033[20l");
+        1:  549:	ttywrite("x\ry", 3, 1);
+       1*:  550:	CHECK_STR(ttyout(), "x\ry");
+        1:  551:}
+------------------
+t_reg_basic_newline_mode:
+        1:  540:TEST(basic_newline_mode)
+------------------
+        -:  552:
+        2:  553:TEST(basic_local_echo)
+        -:  554:{
+        1:  555:	reset(10, 3);
+        1:  556:	ttywrite("no", 2, 1);
+       1*:  557:	CHECK_STR(row(0), "");
+        1:  558:	feed("\033[12l");
+        1:  559:	ttywrite("hi", 2, 1);
+       1*:  560:	CHECK_STR(row(0), "hi");
+       1*:  561:	CHECK_STR(ttyout(), "nohi");
+        -:  562:	/* not what st itself answers */
+        1:  563:	ttywrite("x", 1, 0);
+       1*:  564:	CHECK_STR(row(0), "hi");
+        1:  565:	feed("\033[12h");
+        1:  566:}
+------------------
+basic_local_echo:
+        1:  553:TEST(basic_local_echo)
+        -:  554:{
+        1:  555:	reset(10, 3);
+        1:  556:	ttywrite("no", 2, 1);
+       1*:  557:	CHECK_STR(row(0), "");
+        1:  558:	feed("\033[12l");
+        1:  559:	ttywrite("hi", 2, 1);
+       1*:  560:	CHECK_STR(row(0), "hi");
+       1*:  561:	CHECK_STR(ttyout(), "nohi");
+        -:  562:	/* not what st itself answers */
+        1:  563:	ttywrite("x", 1, 0);
+       1*:  564:	CHECK_STR(row(0), "hi");
+        1:  565:	feed("\033[12h");
+        1:  566:}
+------------------
+t_reg_basic_local_echo:
+        1:  553:TEST(basic_local_echo)
+------------------
+        -:  567:
+        2:  568:TEST(basic_line_drawing_charset)
+        -:  569:{
+        1:  570:	reset(10, 3);
+        1:  571:	feed("\033(0lqk\033(Bx");
+       1*:  572:	CHECK_STR(row(0), "\342\224\214\342\224\200\342\224\220x");
+        -:  573:	/* G1, shifted in and out */
+        1:  574:	feed("\r\n\033)0q\016q\017q");
+       1*:  575:	CHECK_STR(row(1), "q\342\224\200q");
+        1:  576:}
+------------------
+basic_line_drawing_charset:
+        1:  568:TEST(basic_line_drawing_charset)
+        -:  569:{
+        1:  570:	reset(10, 3);
+        1:  571:	feed("\033(0lqk\033(Bx");
+       1*:  572:	CHECK_STR(row(0), "\342\224\214\342\224\200\342\224\220x");
+        -:  573:	/* G1, shifted in and out */
+        1:  574:	feed("\r\n\033)0q\016q\017q");
+       1*:  575:	CHECK_STR(row(1), "q\342\224\200q");
+        1:  576:}
+------------------
+t_reg_basic_line_drawing_charset:
+        1:  568:TEST(basic_line_drawing_charset)
+------------------
+        -:  577:
+        -:  578:/* reports */
+        2:  579:TEST(basic_device_reports)
+        -:  580:{
+        1:  581:	reset(20, 10);
+        1:  582:	feed("\033[c");
+       1*:  583:	CHECK_STR(ttyout(), vtiden);
+        1:  584:	feed("\033Z");
+       1*:  585:	CHECK_STR(ttyout(), vtiden);
+        1:  586:	feed("\033[5n");
+       1*:  587:	CHECK_STR(ttyout(), "\033[0n");
+        1:  588:	feed("\033[3;5H\033[6n");
+       1*:  589:	CHECK_STR(ttyout(), "\033[3;5R");
+        -:  590:	/* pending wrap: still the last column */
+        1:  591:	feed("\033[1;1H12345678901234567890\033[6n");
+       1*:  592:	CHECK_STR(ttyout(), "\033[1;20R");
+       1*:  593:	CHECK_STR(row(0), "12345678901234567890");
+        1:  594:}
+------------------
+basic_device_reports:
+        1:  579:TEST(basic_device_reports)
+        -:  580:{
+        1:  581:	reset(20, 10);
+        1:  582:	feed("\033[c");
+       1*:  583:	CHECK_STR(ttyout(), vtiden);
+        1:  584:	feed("\033Z");
+       1*:  585:	CHECK_STR(ttyout(), vtiden);
+        1:  586:	feed("\033[5n");
+       1*:  587:	CHECK_STR(ttyout(), "\033[0n");
+        1:  588:	feed("\033[3;5H\033[6n");
+       1*:  589:	CHECK_STR(ttyout(), "\033[3;5R");
+        -:  590:	/* pending wrap: still the last column */
+        1:  591:	feed("\033[1;1H12345678901234567890\033[6n");
+       1*:  592:	CHECK_STR(ttyout(), "\033[1;20R");
+       1*:  593:	CHECK_STR(row(0), "12345678901234567890");
+        1:  594:}
+------------------
+t_reg_basic_device_reports:
+        1:  579:TEST(basic_device_reports)
+------------------
+        -:  595:
+        -:  596:/* string sequences */
+        2:  597:TEST(basic_osc_titles)
+        -:  598:{
+        1:  599:	reset(20, 3);
+        1:  600:	feed("\033]0;both\a");
+       1*:  601:	CHECK_STR(rec.title, "both");
+       1*:  602:	CHECK_STR(rec.icontitle, "both");
+        1:  603:	feed("\033]2;window\033\\");
+       1*:  604:	CHECK_STR(rec.title, "window");
+       1*:  605:	CHECK_STR(rec.icontitle, "both");
+        1:  606:	feed("\033]1;icon\a");
+       1*:  607:	CHECK_STR(rec.icontitle, "icon");
+        1:  608:	feed("\033kold style\033\\");
+       1*:  609:	CHECK_STR(rec.title, "old style");
+        1:  610:	feed("\033]2;gr\303\274n; a;b\a");
+       1*:  611:	CHECK_STR(rec.title, "gr\303\274n");
+        -:  612:	/* nothing of it is printed */
+       1*:  613:	CHECK_STR(row(0), "");
+        1:  614:	feed("after");
+       1*:  615:	CHECK_STR(row(0), "after");
+        1:  616:}
+------------------
+basic_osc_titles:
+        1:  597:TEST(basic_osc_titles)
+        -:  598:{
+        1:  599:	reset(20, 3);
+        1:  600:	feed("\033]0;both\a");
+       1*:  601:	CHECK_STR(rec.title, "both");
+       1*:  602:	CHECK_STR(rec.icontitle, "both");
+        1:  603:	feed("\033]2;window\033\\");
+       1*:  604:	CHECK_STR(rec.title, "window");
+       1*:  605:	CHECK_STR(rec.icontitle, "both");
+        1:  606:	feed("\033]1;icon\a");
+       1*:  607:	CHECK_STR(rec.icontitle, "icon");
+        1:  608:	feed("\033kold style\033\\");
+       1*:  609:	CHECK_STR(rec.title, "old style");
+        1:  610:	feed("\033]2;gr\303\274n; a;b\a");
+       1*:  611:	CHECK_STR(rec.title, "gr\303\274n");
+        -:  612:	/* nothing of it is printed */
+       1*:  613:	CHECK_STR(row(0), "");
+        1:  614:	feed("after");
+       1*:  615:	CHECK_STR(row(0), "after");
+        1:  616:}
+------------------
+t_reg_basic_osc_titles:
+        1:  597:TEST(basic_osc_titles)
+------------------
+        -:  617:
+        2:  618:TEST(basic_osc_color_queries)
+        -:  619:{
+        1:  620:	reset(20, 3);
+        -:  621:	/* the stub answers r = index, g = 0x80, b = 0x40 */
+        1:  622:	feed("\033]4;17;?\a");
+       1*:  623:	CHECK_STR(ttyout(), "\033]4;17;rgb:1111/8080/4040\a");
+        1:  624:	feed("\033]10;?\a\033]11;?\033\\");
+       1*:  625:	CHECK_STR(ttyout(), "\033]10;rgb:0202/8080/4040\a"
+        -:  626:	                    "\033]11;rgb:0303/8080/4040\a");
+        1:  627:	feed("\033]4;999;?\a\033]4;-1;?\a\033]4;1\a\033]4\a");
+       1*:  628:	CHECK_STR(ttyout(), "");
+        1:  629:	feed("\033]4;1;red\a\033]104;1\a\033]104\a\033]110\a\033]112\a");
+        1:  630:	feed("\033]4;999;red\a\033]10;nosuchcolor\a");
+       1*:  631:	CHECK_STR(row(0), "");
+        1:  632:}
+------------------
+basic_osc_color_queries:
+        1:  618:TEST(basic_osc_color_queries)
+        -:  619:{
+        1:  620:	reset(20, 3);
+        -:  621:	/* the stub answers r = index, g = 0x80, b = 0x40 */
+        1:  622:	feed("\033]4;17;?\a");
+       1*:  623:	CHECK_STR(ttyout(), "\033]4;17;rgb:1111/8080/4040\a");
+        1:  624:	feed("\033]10;?\a\033]11;?\033\\");
+       1*:  625:	CHECK_STR(ttyout(), "\033]10;rgb:0202/8080/4040\a"
+        -:  626:	                    "\033]11;rgb:0303/8080/4040\a");
+        1:  627:	feed("\033]4;999;?\a\033]4;-1;?\a\033]4;1\a\033]4\a");
+       1*:  628:	CHECK_STR(ttyout(), "");
+        1:  629:	feed("\033]4;1;red\a\033]104;1\a\033]104\a\033]110\a\033]112\a");
+        1:  630:	feed("\033]4;999;red\a\033]10;nosuchcolor\a");
+       1*:  631:	CHECK_STR(row(0), "");
+        1:  632:}
+------------------
+t_reg_basic_osc_color_queries:
+        1:  618:TEST(basic_osc_color_queries)
+------------------
+        -:  633:
+        2:  634:TEST(basic_osc52_needs_permission)
+        -:  635:{
+        1:  636:	reset(20, 3);
+        1:  637:	feed("\033]52;c;aGVsbG8=\a");
+       1*:  638:	CHECK(rec.sel == NULL);
+       1*:  639:	CHECK_INT(rec.clipcopy, 0);
+        -:  640:
+        1:  641:	allowwindowops = 1;
+        1:  642:	feed("\033]52;c;aGVsbG8=\a");
+       1*:  643:	CHECK_STR(rec.sel, "hello");
+       1*:  644:	CHECK_INT(rec.clipcopy, 1);
+        1:  645:	feed("\033]52;c\a\033]52\a");
+       1*:  646:	CHECK_INT(rec.clipcopy, 1);
+        1:  647:	allowwindowops = 0;
+        1:  648:}
+------------------
+basic_osc52_needs_permission:
+        1:  634:TEST(basic_osc52_needs_permission)
+        -:  635:{
+        1:  636:	reset(20, 3);
+        1:  637:	feed("\033]52;c;aGVsbG8=\a");
+       1*:  638:	CHECK(rec.sel == NULL);
+       1*:  639:	CHECK_INT(rec.clipcopy, 0);
+        -:  640:
+        1:  641:	allowwindowops = 1;
+        1:  642:	feed("\033]52;c;aGVsbG8=\a");
+       1*:  643:	CHECK_STR(rec.sel, "hello");
+       1*:  644:	CHECK_INT(rec.clipcopy, 1);
+        1:  645:	feed("\033]52;c\a\033]52\a");
+       1*:  646:	CHECK_INT(rec.clipcopy, 1);
+        1:  647:	allowwindowops = 0;
+        1:  648:}
+------------------
+t_reg_basic_osc52_needs_permission:
+        1:  634:TEST(basic_osc52_needs_permission)
+------------------
+        -:  649:
+        2:  650:TEST(basic_base64)
+        -:  651:{
+        1:  652:	char *s;
+        -:  653:
+        1:  654:	s = base64dec("aGVsbG8gd29ybGQ=");
+       1*:  655:	CHECK_STR(s, "hello world");
+        1:  656:	free(s);
+        1:  657:	s = base64dec("YQ==");
+       1*:  658:	CHECK_STR(s, "a");
+        1:  659:	free(s);
+        1:  660:	s = base64dec("YWI=");
+       1*:  661:	CHECK_STR(s, "ab");
+        1:  662:	free(s);
+        1:  663:	s = base64dec("");
+       1*:  664:	CHECK_STR(s, "");
+        1:  665:	free(s);
+        -:  666:	/* without padding, and with junk in it */
+        1:  667:	s = base64dec("aGVsbG8");
+       1*:  668:	CHECK_STR(s, "hello");
+        1:  669:	free(s);
+        1:  670:	s = base64dec("aGV\nsbG8=");
+       1*:  671:	CHECK_STR(s, "hello");
+        1:  672:	free(s);
+        1:  673:	s = base64dec("=");
+        1:  674:	free(s);
+        1:  675:	s = base64dec("a");
+        1:  676:	free(s);
+        1:  677:	s = base64dec("\377\377\377\377");
+        1:  678:	free(s);
+        1:  679:}
+------------------
+basic_base64:
+        1:  650:TEST(basic_base64)
+        -:  651:{
+        1:  652:	char *s;
+        -:  653:
+        1:  654:	s = base64dec("aGVsbG8gd29ybGQ=");
+       1*:  655:	CHECK_STR(s, "hello world");
+        1:  656:	free(s);
+        1:  657:	s = base64dec("YQ==");
+       1*:  658:	CHECK_STR(s, "a");
+        1:  659:	free(s);
+        1:  660:	s = base64dec("YWI=");
+       1*:  661:	CHECK_STR(s, "ab");
+        1:  662:	free(s);
+        1:  663:	s = base64dec("");
+       1*:  664:	CHECK_STR(s, "");
+        1:  665:	free(s);
+        -:  666:	/* without padding, and with junk in it */
+        1:  667:	s = base64dec("aGVsbG8");
+       1*:  668:	CHECK_STR(s, "hello");
+        1:  669:	free(s);
+        1:  670:	s = base64dec("aGV\nsbG8=");
+       1*:  671:	CHECK_STR(s, "hello");
+        1:  672:	free(s);
+        1:  673:	s = base64dec("=");
+        1:  674:	free(s);
+        1:  675:	s = base64dec("a");
+        1:  676:	free(s);
+        1:  677:	s = base64dec("\377\377\377\377");
+        1:  678:	free(s);
+        1:  679:}
+------------------
+t_reg_basic_base64:
+        1:  650:TEST(basic_base64)
+------------------
+        -:  680:
+        2:  681:TEST(basic_string_sequences_are_swallowed)
+        -:  682:{
+        1:  683:	reset(20, 3);
+        1:  684:	feed("\033Pq#0;2;0;0;0#0~~\033\\a");
+        1:  685:	feed("\033_application\033\\b");
+        1:  686:	feed("\033^privacy\ac");
+        1:  687:	feed("\033]9999;unknown\ad");
+       1*:  688:	CHECK_STR(row(0), "abcd");
+       1*:  689:	CHECK_INT(rec.bell, 0);
+        -:  690:
+        -:  691:	/* cancelled */
+        1:  692:	reset(20, 3);
+        1:  693:	feed("\033]0;never\030x");
+       1*:  694:	CHECK_STR(row(0), "x");
+       1*:  695:	CHECK_INT(rec.ntitle, 0);
+        1:  696:	feed("\033]0;never\032y");
+       1*:  697:	CHECK_INT(rec.ntitle, 0);
+        -:  698:
+        -:  699:	/* a new escape sequence ends it as well */
+        1:  700:	reset(20, 3);
+        1:  701:	feed("\033]0;title\033[1mB");
+       1*:  702:	CHECK_INT(cell(0, 0)->u, 'B');
+       1*:  703:	CHECK_INT(cell(0, 0)->mode, ATTR_BOLD);
+        1:  704:}
+------------------
+basic_string_sequences_are_swallowed:
+        1:  681:TEST(basic_string_sequences_are_swallowed)
+        -:  682:{
+        1:  683:	reset(20, 3);
+        1:  684:	feed("\033Pq#0;2;0;0;0#0~~\033\\a");
+        1:  685:	feed("\033_application\033\\b");
+        1:  686:	feed("\033^privacy\ac");
+        1:  687:	feed("\033]9999;unknown\ad");
+       1*:  688:	CHECK_STR(row(0), "abcd");
+       1*:  689:	CHECK_INT(rec.bell, 0);
+        -:  690:
+        -:  691:	/* cancelled */
+        1:  692:	reset(20, 3);
+        1:  693:	feed("\033]0;never\030x");
+       1*:  694:	CHECK_STR(row(0), "x");
+       1*:  695:	CHECK_INT(rec.ntitle, 0);
+        1:  696:	feed("\033]0;never\032y");
+       1*:  697:	CHECK_INT(rec.ntitle, 0);
+        -:  698:
+        -:  699:	/* a new escape sequence ends it as well */
+        1:  700:	reset(20, 3);
+        1:  701:	feed("\033]0;title\033[1mB");
+       1*:  702:	CHECK_INT(cell(0, 0)->u, 'B');
+       1*:  703:	CHECK_INT(cell(0, 0)->mode, ATTR_BOLD);
+        1:  704:}
+------------------
+t_reg_basic_string_sequences_are_swallowed:
+        1:  681:TEST(basic_string_sequences_are_swallowed)
+------------------
+        -:  705:
+        2:  706:TEST(basic_osc_arguments_overflow)
+        -:  707:{
+        1:  708:	char buf[1024], *p = buf;
+        1:  709:	int i;
+        -:  710:
+        1:  711:	reset(20, 3);
+        1:  712:	p += sprintf(p, "\033]0");
+      101:  713:	for (i = 0; i < 100; i++)
+      100:  714:		p += sprintf(p, ";%d", i);
+        1:  715:	sprintf(p, "\ax");
+        1:  716:	feed(buf);
+       1*:  717:	CHECK_STR(row(0), "x");
+        1:  718:}
+------------------
+basic_osc_arguments_overflow:
+        1:  706:TEST(basic_osc_arguments_overflow)
+        -:  707:{
+        1:  708:	char buf[1024], *p = buf;
+        1:  709:	int i;
+        -:  710:
+        1:  711:	reset(20, 3);
+        1:  712:	p += sprintf(p, "\033]0");
+      101:  713:	for (i = 0; i < 100; i++)
+      100:  714:		p += sprintf(p, ";%d", i);
+        1:  715:	sprintf(p, "\ax");
+        1:  716:	feed(buf);
+       1*:  717:	CHECK_STR(row(0), "x");
+        1:  718:}
+------------------
+t_reg_basic_osc_arguments_overflow:
+        1:  706:TEST(basic_osc_arguments_overflow)
+------------------
+        -:  719:
+        -:  720:/* the parser */
+        2:  721:TEST(basic_csi_is_interrupted_and_restarted)
+        -:  722:{
+        1:  723:	reset(20, 3);
+        1:  724:	feed("\033[1;3\030mA");
+       1*:  725:	CHECK_STR(row(0), "mA");
+       1*:  726:	CHECK_INT(cell(1, 0)->mode, 0);
+        -:  727:	/* SUB shows a question mark where the cursor is and stays there */
+        1:  728:	feed("\r\033[2K\033[1\032");
+       1*:  729:	CHECK_STR(row(0), "?");
+        1:  730:	feed("B");
+       1*:  731:	CHECK_STR(row(0), "B");
+        1:  732:	feed("\r\033[2K\033[1\033[4mC");
+       1*:  733:	CHECK_INT(cell(0, 0)->mode, ATTR_UNDERLINE);
+        -:  734:	/* control characters inside a sequence are carried out */
+        1:  735:	feed("\033[0m\r\033[2Kab\033[\b1CD");
+       1*:  736:	CHECK_STR(row(0), "abD");
+        1:  737:	feed("\r\033[2K\033[\n3CE");
+       1*:  738:	CHECK_STR(row(1), "   E");
+        1:  739:}
+------------------
+basic_csi_is_interrupted_and_restarted:
+        1:  721:TEST(basic_csi_is_interrupted_and_restarted)
+        -:  722:{
+        1:  723:	reset(20, 3);
+        1:  724:	feed("\033[1;3\030mA");
+       1*:  725:	CHECK_STR(row(0), "mA");
+       1*:  726:	CHECK_INT(cell(1, 0)->mode, 0);
+        -:  727:	/* SUB shows a question mark where the cursor is and stays there */
+        1:  728:	feed("\r\033[2K\033[1\032");
+       1*:  729:	CHECK_STR(row(0), "?");
+        1:  730:	feed("B");
+       1*:  731:	CHECK_STR(row(0), "B");
+        1:  732:	feed("\r\033[2K\033[1\033[4mC");
+       1*:  733:	CHECK_INT(cell(0, 0)->mode, ATTR_UNDERLINE);
+        -:  734:	/* control characters inside a sequence are carried out */
+        1:  735:	feed("\033[0m\r\033[2Kab\033[\b1CD");
+       1*:  736:	CHECK_STR(row(0), "abD");
+        1:  737:	feed("\r\033[2K\033[\n3CE");
+       1*:  738:	CHECK_STR(row(1), "   E");
+        1:  739:}
+------------------
+t_reg_basic_csi_is_interrupted_and_restarted:
+        1:  721:TEST(basic_csi_is_interrupted_and_restarted)
+------------------
+        -:  740:
+        2:  741:TEST(basic_csi_overlong)
+        -:  742:{
+        1:  743:	char buf[4096];
+        1:  744:	int i;
+        -:  745:
+        1:  746:	reset(20, 3);
+        -:  747:	/* longer than the buffer: given up at some point, then text again */
+        1:  748:	buf[0] = '\033';
+        1:  749:	buf[1] = '[';
+        1:  750:	memset(buf + 2, '1', sizeof(buf) - 3);
+        1:  751:	buf[sizeof(buf) - 1] = '\0';
+        1:  752:	feed(buf);
+       1*:  753:	CHECK(csiescseq.len < sizeof(csiescseq.buf));
+        1:  754:	feed("\030\033[H\033[2Jok");
+       1*:  755:	CHECK_STR(row(0), "ok");
+        -:  756:
+        -:  757:	/* an attribute with two colors and an underline color: 19 arguments */
+        1:  758:	reset(20, 3);
+        1:  759:	feed("\033[0;1;3;4;38;2;1;2;3;48;2;4;5;6;58;2;7;8;9mX");
+       1*:  760:	CHECK_INT(cell(0, 0)->mode, ATTR_BOLD | ATTR_ITALIC | ATTR_UNDERLINE);
+       1*:  761:	CHECK_INT(cell(0, 0)->fg, TRUECOLOR(1, 2, 3));
+       1*:  762:	CHECK_INT(cell(0, 0)->bg, TRUECOLOR(4, 5, 6));
+        -:  763:
+        -:  764:	/*
+        -:  765:	 * more arguments than there is room for: those that fit count,
+        -:  766:	 * nothing of the sequence is printed
+        -:  767:	 */
+        1:  768:	reset(20, 3);
+        1:  769:	strcpy(buf, "\033[4;");
+      101:  770:	for (i = 0; i < 100; i++)
+      100:  771:		strcat(buf, "1;");
+        1:  772:	strcat(buf, "3mX");
+        1:  773:	feed(buf);
+       1*:  774:	CHECK_INT(csiescseq.narg, ESC_ARG_SIZ);
+       1*:  775:	CHECK_STR(row(0), "X");
+       1*:  776:	CHECK_INT(cell(0, 0)->mode, ATTR_BOLD | ATTR_UNDERLINE);
+        1:  777:	reset(20, 5);
+        1:  778:	strcpy(buf, "\033[3;");
+      101:  779:	for (i = 0; i < 100; i++)
+      100:  780:		strcat(buf, "7;");
+        1:  781:	strcat(buf, "9HX");
+        1:  782:	feed(buf);
+       1*:  783:	CHECK_INT(cell(6, 2)->u, 'X');
+        1:  784:}
+------------------
+basic_csi_overlong:
+        1:  741:TEST(basic_csi_overlong)
+        -:  742:{
+        1:  743:	char buf[4096];
+        1:  744:	int i;
+        -:  745:
+        1:  746:	reset(20, 3);
+        -:  747:	/* longer than the buffer: given up at some point, then text again */
+        1:  748:	buf[0] = '\033';
+        1:  749:	buf[1] = '[';
+        1:  750:	memset(buf + 2, '1', sizeof(buf) - 3);
+        1:  751:	buf[sizeof(buf) - 1] = '\0';
+        1:  752:	feed(buf);
+       1*:  753:	CHECK(csiescseq.len < sizeof(csiescseq.buf));
+        1:  754:	feed("\030\033[H\033[2Jok");
+       1*:  755:	CHECK_STR(row(0), "ok");
+        -:  756:
+        -:  757:	/* an attribute with two colors and an underline color: 19 arguments */
+        1:  758:	reset(20, 3);
+        1:  759:	feed("\033[0;1;3;4;38;2;1;2;3;48;2;4;5;6;58;2;7;8;9mX");
+       1*:  760:	CHECK_INT(cell(0, 0)->mode, ATTR_BOLD | ATTR_ITALIC | ATTR_UNDERLINE);
+       1*:  761:	CHECK_INT(cell(0, 0)->fg, TRUECOLOR(1, 2, 3));
+       1*:  762:	CHECK_INT(cell(0, 0)->bg, TRUECOLOR(4, 5, 6));
+        -:  763:
+        -:  764:	/*
+        -:  765:	 * more arguments than there is room for: those that fit count,
+        -:  766:	 * nothing of the sequence is printed
+        -:  767:	 */
+        1:  768:	reset(20, 3);
+        1:  769:	strcpy(buf, "\033[4;");
+      101:  770:	for (i = 0; i < 100; i++)
+      100:  771:		strcat(buf, "1;");
+        1:  772:	strcat(buf, "3mX");
+        1:  773:	feed(buf);
+       1*:  774:	CHECK_INT(csiescseq.narg, ESC_ARG_SIZ);
+       1*:  775:	CHECK_STR(row(0), "X");
+       1*:  776:	CHECK_INT(cell(0, 0)->mode, ATTR_BOLD | ATTR_UNDERLINE);
+        1:  777:	reset(20, 5);
+        1:  778:	strcpy(buf, "\033[3;");
+      101:  779:	for (i = 0; i < 100; i++)
+      100:  780:		strcat(buf, "7;");
+        1:  781:	strcat(buf, "9HX");
+        1:  782:	feed(buf);
+       1*:  783:	CHECK_INT(cell(6, 2)->u, 'X');
+        1:  784:}
+------------------
+t_reg_basic_csi_overlong:
+        1:  741:TEST(basic_csi_overlong)
+------------------
+        -:  785:
+        2:  786:TEST(basic_unknown_sequences_print_nothing)
+        -:  787:{
+        1:  788:	static const char *seq[] = {
+        -:  789:		"\033[999z", "\033[?999h", "\033[>0c", "\033[=1c", "\033[!p",
+        -:  790:		"\033[1;2;3$y", "\033[?u", "\033[<u", "\033[>4;1m", "\033[?2026h",
+        -:  791:		"\033#3", "\033%G", "\033(B", "\033N", "\033O",
+        -:  792:		"\033[18t", "\033[14t", "\033[22;0t", "\033[?1$p", "\033[0'z",
+        -:  793:	};
+        1:  794:	size_t i;
+        -:  795:
+       21:  796:	for (i = 0; i < LEN(seq); i++) {
+       20:  797:		reset(20, 3);
+       20:  798:		feed(seq[i]);
+       20:  799:		feed("x");
+       20:  800:		if (strcmp(row(0), "x"))
+    #####:  801:			T_FAIL("sequence %zu leaves \"%s\"", i, row(0));
+      20*:  802:		CHECK_STR(ttyout(), "");
+        -:  803:	}
+        1:  804:}
+------------------
+basic_unknown_sequences_print_nothing:
+        1:  786:TEST(basic_unknown_sequences_print_nothing)
+        -:  787:{
+        1:  788:	static const char *seq[] = {
+        -:  789:		"\033[999z", "\033[?999h", "\033[>0c", "\033[=1c", "\033[!p",
+        -:  790:		"\033[1;2;3$y", "\033[?u", "\033[<u", "\033[>4;1m", "\033[?2026h",
+        -:  791:		"\033#3", "\033%G", "\033(B", "\033N", "\033O",
+        -:  792:		"\033[18t", "\033[14t", "\033[22;0t", "\033[?1$p", "\033[0'z",
+        -:  793:	};
+        1:  794:	size_t i;
+        -:  795:
+       21:  796:	for (i = 0; i < LEN(seq); i++) {
+       20:  797:		reset(20, 3);
+       20:  798:		feed(seq[i]);
+       20:  799:		feed("x");
+       20:  800:		if (strcmp(row(0), "x"))
+    #####:  801:			T_FAIL("sequence %zu leaves \"%s\"", i, row(0));
+      20*:  802:		CHECK_STR(ttyout(), "");
+        -:  803:	}
+        1:  804:}
+------------------
+t_reg_basic_unknown_sequences_print_nothing:
+        1:  786:TEST(basic_unknown_sequences_print_nothing)
+------------------
+        -:  805:
+        2:  806:TEST(basic_screen_alignment_test)
+        -:  807:{
+        1:  808:	reset(5, 3);
+        1:  809:	feed("\033#8");
+       1*:  810:	CHECK_STR(row(0), "EEEEE");
+       1*:  811:	CHECK_STR(row(2), "EEEEE");
+        1:  812:}
+------------------
+basic_screen_alignment_test:
+        1:  806:TEST(basic_screen_alignment_test)
+        -:  807:{
+        1:  808:	reset(5, 3);
+        1:  809:	feed("\033#8");
+       1*:  810:	CHECK_STR(row(0), "EEEEE");
+       1*:  811:	CHECK_STR(row(2), "EEEEE");
+        1:  812:}
+------------------
+t_reg_basic_screen_alignment_test:
+        1:  806:TEST(basic_screen_alignment_test)
+------------------
+        -:  813:
+        2:  814:TEST(basic_repeat)
+        -:  815:{
+        1:  816:	reset(20, 3);
+        1:  817:	feed("a\033[3b");
+       1*:  818:	CHECK_STR(row(0), "aaaa");
+        1:  819:	feed("\033[b");
+       1*:  820:	CHECK_STR(row(0), "aaaaa");
+        -:  821:	/* nothing to repeat after a control character or sequence */
+        1:  822:	feed("\r\033[2Kb\r\033[3b");
+       1*:  823:	CHECK_STR(row(0), "b");
+        1:  824:	feed("\r\033[2K\344\270\255\033[2b");
+       1*:  825:	CHECK_STR(row(0), "\344\270\255\344\270\255\344\270\255");
+       1*:  826:	CHECK(widecellsok());
+        1:  827:}
+------------------
+basic_repeat:
+        1:  814:TEST(basic_repeat)
+        -:  815:{
+        1:  816:	reset(20, 3);
+        1:  817:	feed("a\033[3b");
+       1*:  818:	CHECK_STR(row(0), "aaaa");
+        1:  819:	feed("\033[b");
+       1*:  820:	CHECK_STR(row(0), "aaaaa");
+        -:  821:	/* nothing to repeat after a control character or sequence */
+        1:  822:	feed("\r\033[2Kb\r\033[3b");
+       1*:  823:	CHECK_STR(row(0), "b");
+        1:  824:	feed("\r\033[2K\344\270\255\033[2b");
+       1*:  825:	CHECK_STR(row(0), "\344\270\255\344\270\255\344\270\255");
+       1*:  826:	CHECK(widecellsok());
+        1:  827:}
+------------------
+t_reg_basic_repeat:
+        1:  814:TEST(basic_repeat)
+------------------
+        -:  828:
+        2:  829:TEST(basic_full_reset)
+        -:  830:{
+        1:  831:	reset(20, 5);
+        1:  832:	feed("text\033[1;31;44m\033[2;4r\033[?6h\033[?7l\033[4h\033[20h"
+        -:  833:	     "\033(0\033[3g\033[?25l\033[?2004h\033[?1049h\033[5;5H");
+        1:  834:	rec.modeclear = 0;
+        1:  835:	feed("\033c");
+       1*:  836:	CHECK_STR(row(0), "");
+       1*:  837:	CHECK_INT(term.c.x, 0);
+       1*:  838:	CHECK_INT(term.c.y, 0);
+       1*:  839:	CHECK_INT(term.top, 0);
+       1*:  840:	CHECK_INT(term.bot, 4);
+       1*:  841:	CHECK_INT(term.mode, MODE_WRAP | MODE_UTF8);
+       1*:  842:	CHECK(rec.modeclear & MODE_HIDE);
+       1*:  843:	CHECK(rec.modeclear & MODE_BRCKTPASTE);
+        1:  844:	feed("\tq");
+       1*:  845:	CHECK_INT(cell(8, 0)->u, 'q');
+       1*:  846:	CHECK_INT(cell(8, 0)->mode, 0);
+       1*:  847:	CHECK_INT(cell(8, 0)->fg, defaultfg);
+       1*:  848:	CHECK_INT(cell(8, 0)->bg, defaultbg);
+        -:  849:	/* the main screen was reset too */
+       1*:  850:	CHECK_STR(row(1), "");
+        1:  851:}
+------------------
+basic_full_reset:
+        1:  829:TEST(basic_full_reset)
+        -:  830:{
+        1:  831:	reset(20, 5);
+        1:  832:	feed("text\033[1;31;44m\033[2;4r\033[?6h\033[?7l\033[4h\033[20h"
+        -:  833:	     "\033(0\033[3g\033[?25l\033[?2004h\033[?1049h\033[5;5H");
+        1:  834:	rec.modeclear = 0;
+        1:  835:	feed("\033c");
+       1*:  836:	CHECK_STR(row(0), "");
+       1*:  837:	CHECK_INT(term.c.x, 0);
+       1*:  838:	CHECK_INT(term.c.y, 0);
+       1*:  839:	CHECK_INT(term.top, 0);
+       1*:  840:	CHECK_INT(term.bot, 4);
+       1*:  841:	CHECK_INT(term.mode, MODE_WRAP | MODE_UTF8);
+       1*:  842:	CHECK(rec.modeclear & MODE_HIDE);
+       1*:  843:	CHECK(rec.modeclear & MODE_BRCKTPASTE);
+        1:  844:	feed("\tq");
+       1*:  845:	CHECK_INT(cell(8, 0)->u, 'q');
+       1*:  846:	CHECK_INT(cell(8, 0)->mode, 0);
+       1*:  847:	CHECK_INT(cell(8, 0)->fg, defaultfg);
+       1*:  848:	CHECK_INT(cell(8, 0)->bg, defaultbg);
+        -:  849:	/* the main screen was reset too */
+       1*:  850:	CHECK_STR(row(1), "");
+        1:  851:}
+------------------
+t_reg_basic_full_reset:
+        1:  829:TEST(basic_full_reset)
+------------------
+        -:  852:
+        -:  853:/* UTF-8 */
+        2:  854:TEST(basic_utf8_roundtrip)
+        -:  855:{
+        1:  856:	static const Rune r[] = { 0x24, 0x7f, 0x80, 0x7ff, 0x800, 0x20ac,
+        -:  857:	                          0xfffd, 0x10000, 0x1f600, 0x10ffff };
+        1:  858:	char buf[UTF_SIZ];
+        1:  859:	Rune u;
+        1:  860:	size_t i, len;
+        -:  861:
+       11:  862:	for (i = 0; i < LEN(r); i++) {
+       10:  863:		len = utf8encode(r[i], buf);
+      10*:  864:		CHECK(len >= 1 && len <= UTF_SIZ);
+      10*:  865:		CHECK_INT(utf8decode(buf, &u, len), len);
+      10*:  866:		CHECK_INT(u, r[i]);
+        -:  867:		/* cut short: nothing is decoded */
+       10:  868:		if (len > 1)
+      10*:  869:			CHECK_INT(utf8decode(buf, &u, len - 1), 0);
+        -:  870:	}
+        -:  871:	/* what is no code point becomes the replacement character */
+        1:  872:	len = utf8encode(0x110000, buf);
+        1:  873:	utf8decode(buf, &u, len);
+       1*:  874:	CHECK_INT(u, UTF_INVALID);
+        1:  875:	len = utf8encode(0xd800, buf);
+        1:  876:	utf8decode(buf, &u, len);
+       1*:  877:	CHECK_INT(u, UTF_INVALID);
+        1:  878:}
+------------------
+basic_utf8_roundtrip:
+        1:  854:TEST(basic_utf8_roundtrip)
+        -:  855:{
+        1:  856:	static const Rune r[] = { 0x24, 0x7f, 0x80, 0x7ff, 0x800, 0x20ac,
+        -:  857:	                          0xfffd, 0x10000, 0x1f600, 0x10ffff };
+        1:  858:	char buf[UTF_SIZ];
+        1:  859:	Rune u;
+        1:  860:	size_t i, len;
+        -:  861:
+       11:  862:	for (i = 0; i < LEN(r); i++) {
+       10:  863:		len = utf8encode(r[i], buf);
+      10*:  864:		CHECK(len >= 1 && len <= UTF_SIZ);
+      10*:  865:		CHECK_INT(utf8decode(buf, &u, len), len);
+      10*:  866:		CHECK_INT(u, r[i]);
+        -:  867:		/* cut short: nothing is decoded */
+       10:  868:		if (len > 1)
+      10*:  869:			CHECK_INT(utf8decode(buf, &u, len - 1), 0);
+        -:  870:	}
+        -:  871:	/* what is no code point becomes the replacement character */
+        1:  872:	len = utf8encode(0x110000, buf);
+        1:  873:	utf8decode(buf, &u, len);
+       1*:  874:	CHECK_INT(u, UTF_INVALID);
+        1:  875:	len = utf8encode(0xd800, buf);
+        1:  876:	utf8decode(buf, &u, len);
+       1*:  877:	CHECK_INT(u, UTF_INVALID);
+        1:  878:}
+------------------
+t_reg_basic_utf8_roundtrip:
+        1:  854:TEST(basic_utf8_roundtrip)
+------------------
+        -:  879:
+        2:  880:TEST(basic_utf8_invalid_input)
+        -:  881:{
+        -:  882:	/* each is shown as U+FFFD, the text behind it survives */
+        1:  883:	static const char *bad[] = {
+        -:  884:		"\377", "\300\200", "\340\200\200", "\355\240\200",
+        -:  885:		"\364\220\200\200", "\200", "\302", "\342\202",
+        -:  886:	};
+        1:  887:	char buf[16];
+        1:  888:	size_t i;
+        1:  889:	int x;
+        -:  890:
+        9:  891:	for (i = 0; i < LEN(bad); i++) {
+        8:  892:		reset(20, 3);
+        8:  893:		snprintf(buf, sizeof(buf), "%sZ", bad[i]);
+        8:  894:		feed(buf);
+       8*:  895:		CHECK_INT(cell(0, 0)->u, UTF_INVALID);
+       16:  896:		for (x = 0; x < term.col && cell(x, 0)->u != 'Z'; x++)
+        -:  897:			;
+        8:  898:		if (x == term.col)
+       8*:  899:			T_FAIL("input %zu swallows the text behind it", i);
+        -:  900:	}
+        1:  901:}
+------------------
+basic_utf8_invalid_input:
+        1:  880:TEST(basic_utf8_invalid_input)
+        -:  881:{
+        -:  882:	/* each is shown as U+FFFD, the text behind it survives */
+        1:  883:	static const char *bad[] = {
+        -:  884:		"\377", "\300\200", "\340\200\200", "\355\240\200",
+        -:  885:		"\364\220\200\200", "\200", "\302", "\342\202",
+        -:  886:	};
+        1:  887:	char buf[16];
+        1:  888:	size_t i;
+        1:  889:	int x;
+        -:  890:
+        9:  891:	for (i = 0; i < LEN(bad); i++) {
+        8:  892:		reset(20, 3);
+        8:  893:		snprintf(buf, sizeof(buf), "%sZ", bad[i]);
+        8:  894:		feed(buf);
+       8*:  895:		CHECK_INT(cell(0, 0)->u, UTF_INVALID);
+       16:  896:		for (x = 0; x < term.col && cell(x, 0)->u != 'Z'; x++)
+        -:  897:			;
+        8:  898:		if (x == term.col)
+       8*:  899:			T_FAIL("input %zu swallows the text behind it", i);
+        -:  900:	}
+        1:  901:}
+------------------
+t_reg_basic_utf8_invalid_input:
+        1:  880:TEST(basic_utf8_invalid_input)
+------------------
+        -:  902:
+        2:  903:TEST(basic_utf8_split_across_reads)
+        -:  904:{
+        1:  905:	reset(20, 3);
+        -:  906:	/* an incomplete character is left for the next read */
+       1*:  907:	CHECK_INT(twrite("a\344\270", 3, 0), 1);
+       1*:  908:	CHECK_INT(twrite("\344\270\255b", 4, 0), 4);
+       1*:  909:	CHECK_STR(row(0), "a\344\270\255b");
+        1:  910:}
+------------------
+basic_utf8_split_across_reads:
+        1:  903:TEST(basic_utf8_split_across_reads)
+        -:  904:{
+        1:  905:	reset(20, 3);
+        -:  906:	/* an incomplete character is left for the next read */
+       1*:  907:	CHECK_INT(twrite("a\344\270", 3, 0), 1);
+       1*:  908:	CHECK_INT(twrite("\344\270\255b", 4, 0), 4);
+       1*:  909:	CHECK_STR(row(0), "a\344\270\255b");
+        1:  910:}
+------------------
+t_reg_basic_utf8_split_across_reads:
+        1:  903:TEST(basic_utf8_split_across_reads)
+------------------
+        -:  911:
+        2:  912:TEST(basic_utf8_mode_off)
+        -:  913:{
+        1:  914:	reset(20, 3);
+        1:  915:	feed("\033%@\344\270\255\033%G\344\270\255");
+       1*:  916:	CHECK_INT(cell(0, 0)->u, 0xe4);
+       1*:  917:	CHECK_INT(cell(1, 0)->u, 0xb8);
+       1*:  918:	CHECK_INT(cell(2, 0)->u, 0xad);
+       1*:  919:	CHECK_INT(cell(3, 0)->u, 0x4e2d);
+        1:  920:}
+------------------
+basic_utf8_mode_off:
+        1:  912:TEST(basic_utf8_mode_off)
+        -:  913:{
+        1:  914:	reset(20, 3);
+        1:  915:	feed("\033%@\344\270\255\033%G\344\270\255");
+       1*:  916:	CHECK_INT(cell(0, 0)->u, 0xe4);
+       1*:  917:	CHECK_INT(cell(1, 0)->u, 0xb8);
+       1*:  918:	CHECK_INT(cell(2, 0)->u, 0xad);
+       1*:  919:	CHECK_INT(cell(3, 0)->u, 0x4e2d);
+        1:  920:}
+------------------
+t_reg_basic_utf8_mode_off:
+        1:  912:TEST(basic_utf8_mode_off)
+------------------
+        -:  921:
+        -:  922:/* selection */
+        2:  923:TEST(basic_selection_regular)
+        -:  924:{
+        1:  925:	reset(10, 4);
+        1:  926:	feed("abcdef\r\nghijkl\r\nmnopqr");
+       1*:  927:	CHECK_STR(copy(2, 0, 3, 0, SEL_REGULAR), "cd");
+       1*:  928:	CHECK_STR(copy(2, 0, 3, 1, SEL_REGULAR), "cdef\nghij");
+        -:  929:	/* dragged backwards */
+       1*:  930:	CHECK_STR(copy(3, 1, 2, 0, SEL_REGULAR), "cdef\nghij");
+       1*:  931:	CHECK(selected(5, 0));
+       1*:  932:	CHECK(selected(0, 1));
+       1*:  933:	CHECK(!selected(1, 0));
+       1*:  934:	CHECK(!selected(4, 1));
+        -:  935:	/* behind the end of a line: the newline */
+       1*:  936:	CHECK_STR(copy(4, 0, 9, 0, SEL_REGULAR), "ef\n");
+        1:  937:	selclear();
+       1*:  938:	CHECK(!selected(5, 0));
+       1*:  939:	CHECK(getsel() == NULL);
+        1:  940:}
+------------------
+basic_selection_regular:
+        1:  923:TEST(basic_selection_regular)
+        -:  924:{
+        1:  925:	reset(10, 4);
+        1:  926:	feed("abcdef\r\nghijkl\r\nmnopqr");
+       1*:  927:	CHECK_STR(copy(2, 0, 3, 0, SEL_REGULAR), "cd");
+       1*:  928:	CHECK_STR(copy(2, 0, 3, 1, SEL_REGULAR), "cdef\nghij");
+        -:  929:	/* dragged backwards */
+       1*:  930:	CHECK_STR(copy(3, 1, 2, 0, SEL_REGULAR), "cdef\nghij");
+       1*:  931:	CHECK(selected(5, 0));
+       1*:  932:	CHECK(selected(0, 1));
+       1*:  933:	CHECK(!selected(1, 0));
+       1*:  934:	CHECK(!selected(4, 1));
+        -:  935:	/* behind the end of a line: the newline */
+       1*:  936:	CHECK_STR(copy(4, 0, 9, 0, SEL_REGULAR), "ef\n");
+        1:  937:	selclear();
+       1*:  938:	CHECK(!selected(5, 0));
+       1*:  939:	CHECK(getsel() == NULL);
+        1:  940:}
+------------------
+t_reg_basic_selection_regular:
+        1:  923:TEST(basic_selection_regular)
+------------------
+        -:  941:
+        2:  942:TEST(basic_selection_rectangular)
+        -:  943:{
+        1:  944:	reset(10, 4);
+        1:  945:	feed("abcdef\r\nghijkl\r\nmnopqr");
+       1*:  946:	CHECK_STR(copy(1, 0, 3, 2, SEL_RECTANGULAR), "bcd\nhij\nnop");
+       1*:  947:	CHECK(selected(2, 1));
+       1*:  948:	CHECK(!selected(4, 1));
+       1*:  949:	CHECK(!selected(0, 1));
+        1:  950:}
+------------------
+basic_selection_rectangular:
+        1:  942:TEST(basic_selection_rectangular)
+        -:  943:{
+        1:  944:	reset(10, 4);
+        1:  945:	feed("abcdef\r\nghijkl\r\nmnopqr");
+       1*:  946:	CHECK_STR(copy(1, 0, 3, 2, SEL_RECTANGULAR), "bcd\nhij\nnop");
+       1*:  947:	CHECK(selected(2, 1));
+       1*:  948:	CHECK(!selected(4, 1));
+       1*:  949:	CHECK(!selected(0, 1));
+        1:  950:}
+------------------
+t_reg_basic_selection_rectangular:
+        1:  942:TEST(basic_selection_rectangular)
+------------------
+        -:  951:
+        2:  952:TEST(basic_selection_snap)
+        -:  953:{
+        1:  954:	char *s;
+        -:  955:
+        1:  956:	reset(20, 4);
+        1:  957:	feed("one two  three\r\nfour");
+        1:  958:	selstart(5, 0, SNAP_WORD);
+        1:  959:	selextend(5, 0, SEL_REGULAR, 1);
+        1:  960:	s = getsel();
+       1*:  961:	CHECK_STR(s, "two");
+        1:  962:	free(s);
+        1:  963:	selstart(5, 0, SNAP_LINE);
+        1:  964:	selextend(5, 0, SEL_REGULAR, 1);
+        1:  965:	s = getsel();
+       1*:  966:	CHECK_STR(s, "one two  three\n");
+        1:  967:	free(s);
+        -:  968:	/* a line wrapped over rows is one line */
+        1:  969:	reset(10, 4);
+        1:  970:	feed("0123456789abcdef\r\nnext");
+        1:  971:	selstart(2, 1, SNAP_LINE);
+        1:  972:	selextend(2, 1, SEL_REGULAR, 1);
+        1:  973:	s = getsel();
+       1*:  974:	CHECK_STR(s, "0123456789abcdef\n");
+        1:  975:	free(s);
+        1:  976:}
+------------------
+basic_selection_snap:
+        1:  952:TEST(basic_selection_snap)
+        -:  953:{
+        1:  954:	char *s;
+        -:  955:
+        1:  956:	reset(20, 4);
+        1:  957:	feed("one two  three\r\nfour");
+        1:  958:	selstart(5, 0, SNAP_WORD);
+        1:  959:	selextend(5, 0, SEL_REGULAR, 1);
+        1:  960:	s = getsel();
+       1*:  961:	CHECK_STR(s, "two");
+        1:  962:	free(s);
+        1:  963:	selstart(5, 0, SNAP_LINE);
+        1:  964:	selextend(5, 0, SEL_REGULAR, 1);
+        1:  965:	s = getsel();
+       1*:  966:	CHECK_STR(s, "one two  three\n");
+        1:  967:	free(s);
+        -:  968:	/* a line wrapped over rows is one line */
+        1:  969:	reset(10, 4);
+        1:  970:	feed("0123456789abcdef\r\nnext");
+        1:  971:	selstart(2, 1, SNAP_LINE);
+        1:  972:	selextend(2, 1, SEL_REGULAR, 1);
+        1:  973:	s = getsel();
+       1*:  974:	CHECK_STR(s, "0123456789abcdef\n");
+        1:  975:	free(s);
+        1:  976:}
+------------------
+t_reg_basic_selection_snap:
+        1:  952:TEST(basic_selection_snap)
+------------------
+        -:  977:
+        2:  978:TEST(basic_selection_follows_scrolling)
+        -:  979:{
+        1:  980:	letters(10, 4);
+        1:  981:	mark(0, 2, 0, 2, SEL_REGULAR);
+        1:  982:	feed("\r\n");
+       1*:  983:	CHECK(selected(0, 1));
+       1*:  984:	CHECK(!selected(0, 2));
+        1:  985:	feed("\r\n");
+       1*:  986:	CHECK(selected(0, 0));
+        -:  987:	/* scrolled out */
+        1:  988:	feed("\r\n");
+       1*:  989:	CHECK_INT(sel.ob.x, -1);
+        1:  990:}
+------------------
+basic_selection_follows_scrolling:
+        1:  978:TEST(basic_selection_follows_scrolling)
+        -:  979:{
+        1:  980:	letters(10, 4);
+        1:  981:	mark(0, 2, 0, 2, SEL_REGULAR);
+        1:  982:	feed("\r\n");
+       1*:  983:	CHECK(selected(0, 1));
+       1*:  984:	CHECK(!selected(0, 2));
+        1:  985:	feed("\r\n");
+       1*:  986:	CHECK(selected(0, 0));
+        -:  987:	/* scrolled out */
+        1:  988:	feed("\r\n");
+       1*:  989:	CHECK_INT(sel.ob.x, -1);
+        1:  990:}
+------------------
+t_reg_basic_selection_follows_scrolling:
+        1:  978:TEST(basic_selection_follows_scrolling)
+------------------
+        -:  991:
+        2:  992:TEST(basic_selection_is_dropped_when_overwritten)
+        -:  993:{
+        1:  994:	reset(10, 4);
+        1:  995:	feed("abcdef");
+        1:  996:	mark(1, 0, 3, 0, SEL_REGULAR);
+        1:  997:	feed("\033[1;6Hx");
+       1*:  998:	CHECK(sel.ob.x != -1);
+        1:  999:	feed("\033[1;3Hx");
+       1*: 1000:	CHECK_INT(sel.ob.x, -1);
+        -: 1001:
+        1: 1002:	feed("\rabcdef");
+        1: 1003:	mark(1, 0, 3, 0, SEL_REGULAR);
+        1: 1004:	feed("\033[2J");
+       1*: 1005:	CHECK_INT(sel.ob.x, -1);
+        1: 1006:}
+------------------
+basic_selection_is_dropped_when_overwritten:
+        1:  992:TEST(basic_selection_is_dropped_when_overwritten)
+        -:  993:{
+        1:  994:	reset(10, 4);
+        1:  995:	feed("abcdef");
+        1:  996:	mark(1, 0, 3, 0, SEL_REGULAR);
+        1:  997:	feed("\033[1;6Hx");
+       1*:  998:	CHECK(sel.ob.x != -1);
+        1:  999:	feed("\033[1;3Hx");
+       1*: 1000:	CHECK_INT(sel.ob.x, -1);
+        -: 1001:
+        1: 1002:	feed("\rabcdef");
+        1: 1003:	mark(1, 0, 3, 0, SEL_REGULAR);
+        1: 1004:	feed("\033[2J");
+       1*: 1005:	CHECK_INT(sel.ob.x, -1);
+        1: 1006:}
+------------------
+t_reg_basic_selection_is_dropped_when_overwritten:
+        1:  992:TEST(basic_selection_is_dropped_when_overwritten)
+------------------
+        -: 1007:
+        2: 1008:TEST(basic_selection_belongs_to_its_screen)
+        -: 1009:{
+        1: 1010:	reset(10, 4);
+        1: 1011:	feed("abcdef");
+        1: 1012:	mark(1, 0, 3, 0, SEL_REGULAR);
+        1: 1013:	feed("\033[?1049h");
+       1*: 1014:	CHECK(!selected(2, 0));
+        1: 1015:}
+------------------
+basic_selection_belongs_to_its_screen:
+        1: 1008:TEST(basic_selection_belongs_to_its_screen)
+        -: 1009:{
+        1: 1010:	reset(10, 4);
+        1: 1011:	feed("abcdef");
+        1: 1012:	mark(1, 0, 3, 0, SEL_REGULAR);
+        1: 1013:	feed("\033[?1049h");
+       1*: 1014:	CHECK(!selected(2, 0));
+        1: 1015:}
+------------------
+t_reg_basic_selection_belongs_to_its_screen:
+        1: 1008:TEST(basic_selection_belongs_to_its_screen)
+------------------
+        -: 1016:
+        -: 1017:/* resize */
+        2: 1018:TEST(basic_resize_keeps_content)
+        -: 1019:{
+        1: 1020:	letters(10, 5);
+        1: 1021:	tresize(20, 8);
+       1*: 1022:	CHECK_INT(term.col, 20);
+       1*: 1023:	CHECK_INT(term.row, 8);
+       1*: 1024:	CHECK_STR(row(0), "a");
+       1*: 1025:	CHECK_STR(row(4), "e");
+       1*: 1026:	CHECK_STR(row(7), "");
+       1*: 1027:	CHECK_INT(term.c.y, 4);
+        1: 1028:	feed("\033[8;20Hx");
+       1*: 1029:	CHECK_INT(cell(19, 7)->u, 'x');
+        -: 1030:
+        -: 1031:	/* fewer rows: the rows up to the cursor stay */
+        1: 1032:	letters(10, 5);
+        1: 1033:	tresize(10, 3);
+       1*: 1034:	CHECK_STR(row(0), "c");
+       1*: 1035:	CHECK_STR(row(2), "e");
+       1*: 1036:	CHECK_INT(term.c.y, 2);
+        -: 1037:
+        -: 1038:	/* fewer columns cut the rows */
+        1: 1039:	reset(10, 3);
+        1: 1040:	feed("abcdefghij");
+        1: 1041:	tresize(4, 3);
+       1*: 1042:	CHECK_STR(row(0), "abcd");
+       1*: 1043:	CHECK(BETWEEN(term.c.x, 0, 3));
+        1: 1044:	tresize(10, 3);
+       1*: 1045:	CHECK_STR(row(0), "abcd");
+        -: 1046:
+        -: 1047:	/* nonsense is refused */
+        1: 1048:	tresize(0, 0);
+       1*: 1049:	CHECK_INT(term.col, 10);
+        1: 1050:	tresize(-1, 5);
+       1*: 1051:	CHECK_INT(term.col, 10);
+        1: 1052:}
+------------------
+basic_resize_keeps_content:
+        1: 1018:TEST(basic_resize_keeps_content)
+        -: 1019:{
+        1: 1020:	letters(10, 5);
+        1: 1021:	tresize(20, 8);
+       1*: 1022:	CHECK_INT(term.col, 20);
+       1*: 1023:	CHECK_INT(term.row, 8);
+       1*: 1024:	CHECK_STR(row(0), "a");
+       1*: 1025:	CHECK_STR(row(4), "e");
+       1*: 1026:	CHECK_STR(row(7), "");
+       1*: 1027:	CHECK_INT(term.c.y, 4);
+        1: 1028:	feed("\033[8;20Hx");
+       1*: 1029:	CHECK_INT(cell(19, 7)->u, 'x');
+        -: 1030:
+        -: 1031:	/* fewer rows: the rows up to the cursor stay */
+        1: 1032:	letters(10, 5);
+        1: 1033:	tresize(10, 3);
+       1*: 1034:	CHECK_STR(row(0), "c");
+       1*: 1035:	CHECK_STR(row(2), "e");
+       1*: 1036:	CHECK_INT(term.c.y, 2);
+        -: 1037:
+        -: 1038:	/* fewer columns cut the rows */
+        1: 1039:	reset(10, 3);
+        1: 1040:	feed("abcdefghij");
+        1: 1041:	tresize(4, 3);
+       1*: 1042:	CHECK_STR(row(0), "abcd");
+       1*: 1043:	CHECK(BETWEEN(term.c.x, 0, 3));
+        1: 1044:	tresize(10, 3);
+       1*: 1045:	CHECK_STR(row(0), "abcd");
+        -: 1046:
+        -: 1047:	/* nonsense is refused */
+        1: 1048:	tresize(0, 0);
+       1*: 1049:	CHECK_INT(term.col, 10);
+        1: 1050:	tresize(-1, 5);
+       1*: 1051:	CHECK_INT(term.col, 10);
+        1: 1052:}
+------------------
+t_reg_basic_resize_keeps_content:
+        1: 1018:TEST(basic_resize_keeps_content)
+------------------
+        -: 1053:
+        2: 1054:TEST(basic_resize_resets_region_and_extends_tabs)
+        -: 1055:{
+        1: 1056:	reset(10, 5);
+        1: 1057:	feed("\033[2;4r");
+        1: 1058:	tresize(40, 10);
+       1*: 1059:	CHECK_INT(term.top, 0);
+       1*: 1060:	CHECK_INT(term.bot, 9);
+        1: 1061:	feed("\033[1;30H\t");
+       1*: 1062:	CHECK_INT(term.c.x, 32);
+        1: 1063:}
+------------------
+basic_resize_resets_region_and_extends_tabs:
+        1: 1054:TEST(basic_resize_resets_region_and_extends_tabs)
+        -: 1055:{
+        1: 1056:	reset(10, 5);
+        1: 1057:	feed("\033[2;4r");
+        1: 1058:	tresize(40, 10);
+       1*: 1059:	CHECK_INT(term.top, 0);
+       1*: 1060:	CHECK_INT(term.bot, 9);
+        1: 1061:	feed("\033[1;30H\t");
+       1*: 1062:	CHECK_INT(term.c.x, 32);
+        1: 1063:}
+------------------
+t_reg_basic_resize_resets_region_and_extends_tabs:
+        1: 1054:TEST(basic_resize_resets_region_and_extends_tabs)
+------------------
+        -: 1064:
+        2: 1065:TEST(basic_resize_both_screens)
+        -: 1066:{
+        1: 1067:	reset(10, 5);
+        1: 1068:	feed("main\033[?1049halt");
+        1: 1069:	tresize(20, 8);
+        1: 1070:	feed("\033[8;20Hx");
+       1*: 1071:	CHECK_INT(cell(19, 7)->u, 'x');
+        1: 1072:	feed("\033[?1049l");
+       1*: 1073:	CHECK_STR(row(0), "main");
+        1: 1074:	feed("\033[8;20Hy");
+       1*: 1075:	CHECK_INT(cell(19, 7)->u, 'y');
+        1: 1076:	tresize(3, 2);
+        1: 1077:	feed("\033[?1049h\033[2;3Hz\033[?1049l\033[2;3Hz");
+       1*: 1078:	CHECK_INT(cell(2, 1)->u, 'z');
+        1: 1079:}
+------------------
+basic_resize_both_screens:
+        1: 1065:TEST(basic_resize_both_screens)
+        -: 1066:{
+        1: 1067:	reset(10, 5);
+        1: 1068:	feed("main\033[?1049halt");
+        1: 1069:	tresize(20, 8);
+        1: 1070:	feed("\033[8;20Hx");
+       1*: 1071:	CHECK_INT(cell(19, 7)->u, 'x');
+        1: 1072:	feed("\033[?1049l");
+       1*: 1073:	CHECK_STR(row(0), "main");
+        1: 1074:	feed("\033[8;20Hy");
+       1*: 1075:	CHECK_INT(cell(19, 7)->u, 'y');
+        1: 1076:	tresize(3, 2);
+        1: 1077:	feed("\033[?1049h\033[2;3Hz\033[?1049l\033[2;3Hz");
+       1*: 1078:	CHECK_INT(cell(2, 1)->u, 'z');
+        1: 1079:}
+------------------
+t_reg_basic_resize_both_screens:
+        1: 1065:TEST(basic_resize_both_screens)
+------------------
+        -: 1080:
+        2: 1081:TEST(basic_resize_cuts_wide_characters_cleanly)
+        -: 1082:{
+        1: 1083:	int col;
+        -: 1084:
+       10: 1085:	for (col = 9; col >= 1; col--) {
+        9: 1086:		reset(10, 3);
+        9: 1087:		feed("\344\270\255\344\270\255\344\270\255\344\270\255\344\270\255");
+        9: 1088:		feed("\r\na\344\270\255\344\270\255\344\270\255\344\270\255b");
+        9: 1089:		tresize(col, 3);
+        9: 1090:		if (!widecellsok())
+    #####: 1091:			T_FAIL("%d columns: half a wide character is left", col);
+        9: 1092:		tresize(10, 3);
+       9*: 1093:		CHECK(widecellsok());
+        -: 1094:	}
+        1: 1095:}
+------------------
+basic_resize_cuts_wide_characters_cleanly:
+        1: 1081:TEST(basic_resize_cuts_wide_characters_cleanly)
+        -: 1082:{
+        1: 1083:	int col;
+        -: 1084:
+       10: 1085:	for (col = 9; col >= 1; col--) {
+        9: 1086:		reset(10, 3);
+        9: 1087:		feed("\344\270\255\344\270\255\344\270\255\344\270\255\344\270\255");
+        9: 1088:		feed("\r\na\344\270\255\344\270\255\344\270\255\344\270\255b");
+        9: 1089:		tresize(col, 3);
+        9: 1090:		if (!widecellsok())
+    #####: 1091:			T_FAIL("%d columns: half a wide character is left", col);
+        9: 1092:		tresize(10, 3);
+       9*: 1093:		CHECK(widecellsok());
+        -: 1094:	}
+        1: 1095:}
+------------------
+t_reg_basic_resize_cuts_wide_characters_cleanly:
+        1: 1081:TEST(basic_resize_cuts_wide_characters_cleanly)
+------------------
+        -: 1096:
+        -: 1097:/* drawing */
+        2: 1098:TEST(basic_draw_draws_dirty_rows_once)
+        -: 1099:{
+        1: 1100:	int i, seen = 0;
+        -: 1101:
+        1: 1102:	reset(10, 4);
+        1: 1103:	draw();
+       1*: 1104:	CHECK_INT(rec.ndrawn, 4);
+        1: 1105:	rec.ndrawn = 0;
+        1: 1106:	draw();
+       1*: 1107:	CHECK_INT(rec.ndrawn, 0);
+        1: 1108:	feed("\033[3;1Hx");
+        1: 1109:	draw();
+        3: 1110:	for (i = 0; i < rec.ndrawn; i++)
+        1: 1111:		seen |= 1 << rec.drawn[i];
+       1*: 1112:	CHECK_INT(seen, 1 << 2);
+       1*: 1113:	CHECK_INT(rec.cursorx, 1);
+       1*: 1114:	CHECK_INT(rec.cursory, 2);
+        1: 1115:	rec.ndrawn = 0;
+        1: 1116:	redraw();
+       1*: 1117:	CHECK_INT(rec.ndrawn, 4);
+        1: 1118:}
+------------------
+basic_draw_draws_dirty_rows_once:
+        1: 1098:TEST(basic_draw_draws_dirty_rows_once)
+        -: 1099:{
+        1: 1100:	int i, seen = 0;
+        -: 1101:
+        1: 1102:	reset(10, 4);
+        1: 1103:	draw();
+       1*: 1104:	CHECK_INT(rec.ndrawn, 4);
+        1: 1105:	rec.ndrawn = 0;
+        1: 1106:	draw();
+       1*: 1107:	CHECK_INT(rec.ndrawn, 0);
+        1: 1108:	feed("\033[3;1Hx");
+        1: 1109:	draw();
+        3: 1110:	for (i = 0; i < rec.ndrawn; i++)
+        1: 1111:		seen |= 1 << rec.drawn[i];
+       1*: 1112:	CHECK_INT(seen, 1 << 2);
+       1*: 1113:	CHECK_INT(rec.cursorx, 1);
+       1*: 1114:	CHECK_INT(rec.cursory, 2);
+        1: 1115:	rec.ndrawn = 0;
+        1: 1116:	redraw();
+       1*: 1117:	CHECK_INT(rec.ndrawn, 4);
+        1: 1118:}
+------------------
+t_reg_basic_draw_draws_dirty_rows_once:
+        1: 1098:TEST(basic_draw_draws_dirty_rows_once)
+------------------
+        -: 1119:
+        2: 1120:TEST(basic_cursor_is_drawn_on_the_first_half_of_a_wide_character)
+        -: 1121:{
+        1: 1122:	reset(10, 4);
+        1: 1123:	feed("\344\270\255\033[1;2H");
+       1*: 1124:	CHECK_INT(term.c.x, 1);
+        1: 1125:	draw();
+       1*: 1126:	CHECK_INT(rec.cursorx, 0);
+        1: 1127:}
+------------------
+basic_cursor_is_drawn_on_the_first_half_of_a_wide_character:
+        1: 1120:TEST(basic_cursor_is_drawn_on_the_first_half_of_a_wide_character)
+        -: 1121:{
+        1: 1122:	reset(10, 4);
+        1: 1123:	feed("\344\270\255\033[1;2H");
+       1*: 1124:	CHECK_INT(term.c.x, 1);
+        1: 1125:	draw();
+       1*: 1126:	CHECK_INT(rec.cursorx, 0);
+        1: 1127:}
+------------------
+t_reg_basic_cursor_is_drawn_on_the_first_half_of_a_wide_character:
+        1: 1120:TEST(basic_cursor_is_drawn_on_the_first_half_of_a_wide_character)
+------------------
+        -: 1128:
+        -: 1129:/* the program of the terminal */
+        2: 1130:TEST(basic_child_environment)
+        -: 1131:{
+        1: 1132:	const char *out;
+        -: 1133:
+        1: 1134:	reset(20, 3);
+        1: 1135:	setenv("COLUMNS", "1", 1);
+        1: 1136:	setenv("LINES", "1", 1);
+        1: 1137:	setenv("TERMCAP", "x", 1);
+        1: 1138:	out = shell("printf '%s|%s|%s|%s' \"$TERM\" \"$COLUMNS\" \"$LINES\" "
+        -: 1139:	            "\"$TERMCAP\"");
+       1*: 1140:	CHECK_STR(out, "st-256color|||");
+        1: 1141:}
+------------------
+basic_child_environment:
+        1: 1130:TEST(basic_child_environment)
+        -: 1131:{
+        1: 1132:	const char *out;
+        -: 1133:
+        1: 1134:	reset(20, 3);
+        1: 1135:	setenv("COLUMNS", "1", 1);
+        1: 1136:	setenv("LINES", "1", 1);
+        1: 1137:	setenv("TERMCAP", "x", 1);
+        1: 1138:	out = shell("printf '%s|%s|%s|%s' \"$TERM\" \"$COLUMNS\" \"$LINES\" "
+        -: 1139:	            "\"$TERMCAP\"");
+       1*: 1140:	CHECK_STR(out, "st-256color|||");
+        1: 1141:}
+------------------
+t_reg_basic_child_environment:
+        1: 1130:TEST(basic_child_environment)
+------------------
+        -: 1142:
+        2: 1143:TEST(basic_child_gets_the_window_size)
+        -: 1144:{
+        1: 1145:	const char *out;
+        1: 1146:	char cmd[4096], *args[] = { "/bin/sh", "-c", cmd, NULL };
+        1: 1147:	char buf[256] = "";
+        1: 1148:	size_t len = 0;
+        1: 1149:	ssize_t n;
+        1: 1150:	int saved = cmdfd, tries = 0;
+        1: 1151:	struct timespec ts = { 0, 10 * 1000 * 1000 };
+        -: 1152:
+        1: 1153:	reset(20, 3);
+        1: 1154:	(void)out;
+        1: 1155:	snprintf(cmd, sizeof(cmd), "read x; stty size; printf '<END>'; read x");
+        1: 1156:	ttynew(NULL, "/bin/sh", NULL, args);
+        1: 1157:	tresize(33, 7);
+        1: 1158:	ttyresize(330, 140);
+        1: 1159:	ttywrite("\r", 1, 0);
+        1: 1160:	fcntl(cmdfd, F_SETFL, O_NONBLOCK);
+        3: 1161:	while (!strstr(buf, "<END>") && tries++ < 1000) {
+        2: 1162:		if ((n = read(cmdfd, buf + len, sizeof(buf) - 1 - len)) > 0) {
+        1: 1163:			len += n;
+        1: 1164:			buf[len] = '\0';
+        -: 1165:		} else {
+        1: 1166:			nanosleep(&ts, NULL);
+        -: 1167:		}
+        -: 1168:	}
+        1: 1169:	signal(SIGCHLD, SIG_DFL);
+        1: 1170:	kill(pid, SIGKILL);
+        1: 1171:	waitpid(pid, NULL, 0);
+        1: 1172:	close(cmdfd);
+        1: 1173:	cmdfd = saved;
+       1*: 1174:	CHECK(strstr(buf, "7 33") != NULL);
+        1: 1175:}
+------------------
+basic_child_gets_the_window_size:
+        1: 1143:TEST(basic_child_gets_the_window_size)
+        -: 1144:{
+        1: 1145:	const char *out;
+        1: 1146:	char cmd[4096], *args[] = { "/bin/sh", "-c", cmd, NULL };
+        1: 1147:	char buf[256] = "";
+        1: 1148:	size_t len = 0;
+        1: 1149:	ssize_t n;
+        1: 1150:	int saved = cmdfd, tries = 0;
+        1: 1151:	struct timespec ts = { 0, 10 * 1000 * 1000 };
+        -: 1152:
+        1: 1153:	reset(20, 3);
+        1: 1154:	(void)out;
+        1: 1155:	snprintf(cmd, sizeof(cmd), "read x; stty size; printf '<END>'; read x");
+        1: 1156:	ttynew(NULL, "/bin/sh", NULL, args);
+        1: 1157:	tresize(33, 7);
+        1: 1158:	ttyresize(330, 140);
+        1: 1159:	ttywrite("\r", 1, 0);
+        1: 1160:	fcntl(cmdfd, F_SETFL, O_NONBLOCK);
+        3: 1161:	while (!strstr(buf, "<END>") && tries++ < 1000) {
+        2: 1162:		if ((n = read(cmdfd, buf + len, sizeof(buf) - 1 - len)) > 0) {
+        1: 1163:			len += n;
+        1: 1164:			buf[len] = '\0';
+        -: 1165:		} else {
+        1: 1166:			nanosleep(&ts, NULL);
+        -: 1167:		}
+        -: 1168:	}
+        1: 1169:	signal(SIGCHLD, SIG_DFL);
+        1: 1170:	kill(pid, SIGKILL);
+        1: 1171:	waitpid(pid, NULL, 0);
+        1: 1172:	close(cmdfd);
+        1: 1173:	cmdfd = saved;
+       1*: 1174:	CHECK(strstr(buf, "7 33") != NULL);
+        1: 1175:}
+------------------
+t_reg_basic_child_gets_the_window_size:
+        1: 1143:TEST(basic_child_gets_the_window_size)
+------------------
+        -: 1176:
+        -: 1177:/* robustness */
+        -: 1178:static uint t_seed;
+        -: 1179:
+        -: 1180:static uint
+  4364699: 1181:t_rand(void)
+        -: 1182:{
+  4364699: 1183:	t_seed = t_seed * 1103515245u + 12345u;
+  4364699: 1184:	return t_seed >> 8;
+        -: 1185:}
+        -: 1186:
+        -: 1187:/* random bytes that look like what programs send, and worse */
+        -: 1188:static size_t
+    12000: 1189:randominput(char *buf, size_t siz)
+        -: 1190:{
+    12000: 1191:	static const char *text[] = {
+        -: 1192:		"a", "Z", " ", "\344\270\255", "\314\201", "\357\270\217",
+        -: 1193:		"\342\232\240", "\360\237\221\215", "\360\237\217\275",
+        -: 1194:		"\342\200\215", "\360\237\207\251", "\342\203\243", "1",
+        -: 1195:		"\r", "\n", "\b", "\t", "\033", "\030", "\a", "\016", "\017",
+        -: 1196:		"\377", "\302", "\033[", "\033]", "\033P", "\033\\", "\033(0",
+        -: 1197:		"\033c", "\0337", "\0338", "\033M", "\033D", "\033E", "\033H",
+        -: 1198:		"\033#8", "\033[?", ";", ":", "?",
+        -: 1199:	};
+    12000: 1200:	static const char final[] = "@ABCDEFGHIJKLMPSTXZ`abcdefghilmnrsu q";
+    12000: 1201:	size_t len = 0;
+    12000: 1202:	int n;
+        -: 1203:
+   853576: 1204:	while (len + 64 < siz) {
+   829576: 1205:		switch (t_rand() % 8) {
+   322142: 1206:		case 0: case 1: case 2:
+   322142: 1207:			len += sprintf(buf + len, "%s", text[t_rand() % LEN(text)]);
+   322142: 1208:			break;
+   309419: 1209:		case 3: case 4: case 5:
+   928257: 1210:			len += sprintf(buf + len, "\033[%s",
+   309419: 1211:			               (t_rand() % 4) ? "" : "?");
+   769763: 1212:			for (n = t_rand() % 4; n > 0; n--)
+   460344: 1213:				len += sprintf(buf + len, "%d%c",
+   460344: 1214:				               (t_rand() % 3) ? t_rand() % 50
+   153272: 1215:				                              : t_rand() % 100000,
+   460344: 1216:				               (t_rand() % 5) ? ';' : ':');
+   309419: 1217:			if (t_rand() % 6)
+   258447: 1218:				len += sprintf(buf + len, "%d", t_rand() % 2100);
+   309419: 1219:			buf[len++] = final[t_rand() % (sizeof(final) - 1)];
+   309419: 1220:			break;
+    99517: 1221:		case 6:
+    99517: 1222:			buf[len++] = t_rand() % 256;
+    99517: 1223:			break;
+    98498: 1224:		case 7:
+   295494: 1225:			len += sprintf(buf + len, "\033]%d;%d;x\a",
+    98498: 1226:			               t_rand() % 120, t_rand() % 300);
+    98498: 1227:			break;
+        -: 1228:		}
+        -: 1229:	}
+    12000: 1230:	return len;
+        -: 1231:}
+        -: 1232:
+        2: 1233:TEST(basic_random_input_is_survived)
+        -: 1234:{
+        1: 1235:	char buf[512], *s;
+        1: 1236:	int round, rounds, i;
+        1: 1237:	size_t len;
+        -: 1238:
+        -: 1239:	/* ST_TEST_SEED and ST_TEST_ROUNDS try other and more input */
+       1*: 1240:	t_seed = getenv("ST_TEST_SEED") ? atoi(getenv("ST_TEST_SEED")) : 1;
+       1*: 1241:	rounds = getenv("ST_TEST_ROUNDS") ? atoi(getenv("ST_TEST_ROUNDS")) : 300;
+      301: 1242:	for (round = 0; round < rounds; round++) {
+      300: 1243:		reset(1 + t_rand() % 40, 1 + t_rand() % 12);
+    12600: 1244:		for (i = 0; i < 40; i++) {
+    12000: 1245:			len = randominput(buf, sizeof(buf));
+    16865: 1246:			twrite(buf, len, t_rand() % 2 && !(t_rand() % 8));
+    12000: 1247:			switch (t_rand() % 12) {
+      951: 1248:			case 0:
+      951: 1249:				tresize(1 + t_rand() % 40, 1 + t_rand() % 12);
+      951: 1250:				break;
+     1015: 1251:			case 1:
+     1015: 1252:				selstart(t_rand() % term.col, t_rand() % term.row,
+     1015: 1253:				         t_rand() % 3);
+     1015: 1254:				selextend(t_rand() % term.col, t_rand() % term.row,
+     1015: 1255:				          1 + t_rand() % 2, t_rand() % 2);
+     1015: 1256:				s = getsel();
+     1015: 1257:				free(s);
+     1015: 1258:				break;
+     1048: 1259:			case 2:
+     1048: 1260:				draw();
+     1048: 1261:				break;
+      973: 1262:			case 3:
+      973: 1263:				tdump();
+      973: 1264:				break;
+        -: 1265:			}
+    12000: 1266:			if (!BETWEEN(term.c.x, 0, term.col - 1) ||
+    12000: 1267:			    !BETWEEN(term.c.y, 0, term.row - 1) ||
+    12000: 1268:			    !BETWEEN(term.top, 0, term.bot) ||
+        -: 1269:			    term.bot >= term.row) {
+    #####: 1270:				T_FAIL("round %d step %d: cursor %d,%d region %d-%d "
+        -: 1271:				       "on %dx%d", round, i, term.c.x, term.c.y,
+        -: 1272:				       term.top, term.bot, term.col, term.row);
+    #####: 1273:				return;
+        -: 1274:			}
+    12000: 1275:			if (!widecellsok()) {
+    #####: 1276:				T_FAIL("round %d step %d: half a wide character "
+        -: 1277:				       "on %dx%d", round, i, term.col, term.row);
+    #####: 1278:				return;
+        -: 1279:			}
+        -: 1280:		}
+      300: 1281:		ttyout();
+        -: 1282:	}
+        -: 1283:}
+------------------
+basic_random_input_is_survived:
+        1: 1233:TEST(basic_random_input_is_survived)
+        -: 1234:{
+        1: 1235:	char buf[512], *s;
+        1: 1236:	int round, rounds, i;
+        1: 1237:	size_t len;
+        -: 1238:
+        -: 1239:	/* ST_TEST_SEED and ST_TEST_ROUNDS try other and more input */
+       1*: 1240:	t_seed = getenv("ST_TEST_SEED") ? atoi(getenv("ST_TEST_SEED")) : 1;
+       1*: 1241:	rounds = getenv("ST_TEST_ROUNDS") ? atoi(getenv("ST_TEST_ROUNDS")) : 300;
+      301: 1242:	for (round = 0; round < rounds; round++) {
+      300: 1243:		reset(1 + t_rand() % 40, 1 + t_rand() % 12);
+    12600: 1244:		for (i = 0; i < 40; i++) {
+    12000: 1245:			len = randominput(buf, sizeof(buf));
+    16865: 1246:			twrite(buf, len, t_rand() % 2 && !(t_rand() % 8));
+    12000: 1247:			switch (t_rand() % 12) {
+      951: 1248:			case 0:
+      951: 1249:				tresize(1 + t_rand() % 40, 1 + t_rand() % 12);
+      951: 1250:				break;
+     1015: 1251:			case 1:
+     1015: 1252:				selstart(t_rand() % term.col, t_rand() % term.row,
+     1015: 1253:				         t_rand() % 3);
+     1015: 1254:				selextend(t_rand() % term.col, t_rand() % term.row,
+     1015: 1255:				          1 + t_rand() % 2, t_rand() % 2);
+     1015: 1256:				s = getsel();
+     1015: 1257:				free(s);
+     1015: 1258:				break;
+     1048: 1259:			case 2:
+     1048: 1260:				draw();
+     1048: 1261:				break;
+      973: 1262:			case 3:
+      973: 1263:				tdump();
+      973: 1264:				break;
+        -: 1265:			}
+    12000: 1266:			if (!BETWEEN(term.c.x, 0, term.col - 1) ||
+    12000: 1267:			    !BETWEEN(term.c.y, 0, term.row - 1) ||
+    12000: 1268:			    !BETWEEN(term.top, 0, term.bot) ||
+        -: 1269:			    term.bot >= term.row) {
+    #####: 1270:				T_FAIL("round %d step %d: cursor %d,%d region %d-%d "
+        -: 1271:				       "on %dx%d", round, i, term.c.x, term.c.y,
+        -: 1272:				       term.top, term.bot, term.col, term.row);
+    #####: 1273:				return;
+        -: 1274:			}
+    12000: 1275:			if (!widecellsok()) {
+    #####: 1276:				T_FAIL("round %d step %d: half a wide character "
+        -: 1277:				       "on %dx%d", round, i, term.col, term.row);
+    #####: 1278:				return;
+        -: 1279:			}
+        -: 1280:		}
+      300: 1281:		ttyout();
+        -: 1282:	}
+        -: 1283:}
+------------------
+t_reg_basic_random_input_is_survived:
+        1: 1233:TEST(basic_random_input_is_survived)
+------------------
+        -: 1284:
+        -: 1285:/* found by these tests */
+        2: 1286:TEST(basic_word_snap_crosses_wrap_pad)
+        -: 1287:{
+        1: 1288:	char *s;
+        -: 1289:
+        -: 1290:	/* the word continues behind the blank left by an early wrap */
+        1: 1291:	reset(10, 4);
+        1: 1292:	feed("x abcdefg\344\270\255hi z");
+       1*: 1293:	CHECK(cell(9, 0)->mode & ATTR_WRAPPAD);
+       1*: 1294:	CHECK_STR(row(1), "\344\270\255hi z");
+        1: 1295:	selstart(3, 1, SNAP_WORD);
+        1: 1296:	selextend(3, 1, SEL_REGULAR, 1);
+        1: 1297:	s = getsel();
+       1*: 1298:	CHECK_STR(s, "abcdefg\344\270\255hi");
+        1: 1299:	free(s);
+        1: 1300:	selstart(4, 0, SNAP_WORD);
+        1: 1301:	selextend(4, 0, SEL_REGULAR, 1);
+        1: 1302:	s = getsel();
+       1*: 1303:	CHECK_STR(s, "abcdefg\344\270\255hi");
+        1: 1304:	free(s);
+        -: 1305:
+        -: 1306:	/* the pad itself belongs to the word around it */
+        1: 1307:	selstart(9, 0, SNAP_WORD);
+        1: 1308:	selextend(9, 0, SEL_REGULAR, 1);
+        1: 1309:	s = getsel();
+       1*: 1310:	CHECK_STR(s, "abcdefg\344\270\255hi");
+        1: 1311:	free(s);
+        1: 1312:}
+------------------
+basic_word_snap_crosses_wrap_pad:
+        1: 1286:TEST(basic_word_snap_crosses_wrap_pad)
+        -: 1287:{
+        1: 1288:	char *s;
+        -: 1289:
+        -: 1290:	/* the word continues behind the blank left by an early wrap */
+        1: 1291:	reset(10, 4);
+        1: 1292:	feed("x abcdefg\344\270\255hi z");
+       1*: 1293:	CHECK(cell(9, 0)->mode & ATTR_WRAPPAD);
+       1*: 1294:	CHECK_STR(row(1), "\344\270\255hi z");
+        1: 1295:	selstart(3, 1, SNAP_WORD);
+        1: 1296:	selextend(3, 1, SEL_REGULAR, 1);
+        1: 1297:	s = getsel();
+       1*: 1298:	CHECK_STR(s, "abcdefg\344\270\255hi");
+        1: 1299:	free(s);
+        1: 1300:	selstart(4, 0, SNAP_WORD);
+        1: 1301:	selextend(4, 0, SEL_REGULAR, 1);
+        1: 1302:	s = getsel();
+       1*: 1303:	CHECK_STR(s, "abcdefg\344\270\255hi");
+        1: 1304:	free(s);
+        -: 1305:
+        -: 1306:	/* the pad itself belongs to the word around it */
+        1: 1307:	selstart(9, 0, SNAP_WORD);
+        1: 1308:	selextend(9, 0, SEL_REGULAR, 1);
+        1: 1309:	s = getsel();
+       1*: 1310:	CHECK_STR(s, "abcdefg\344\270\255hi");
+        1: 1311:	free(s);
+        1: 1312:}
+------------------
+t_reg_basic_word_snap_crosses_wrap_pad:
+        1: 1286:TEST(basic_word_snap_crosses_wrap_pad)
+------------------
+        -: 1313:
+        2: 1314:TEST(basic_dump_has_no_nul_for_wide_characters)
+        -: 1315:{
+        1: 1316:	static const char want[] = "a\344\270\255b\360\237\221\215c\n";
+        1: 1317:	const char *out;
+        1: 1318:	size_t len = 0;
+        1: 1319:	char buf[256];
+        1: 1320:	ssize_t n;
+        -: 1321:
+        1: 1322:	reset(20, 3);
+        1: 1323:	feed("a\344\270\255b\360\237\221\215c");
+        1: 1324:	ioopen();
+        1: 1325:	feed("\033[1i");
+        2: 1326:	while ((n = read(iord, buf + len, sizeof(buf) - len)) > 0)
+        1: 1327:		len += n;
+        1: 1328:	out = ioread();
+        1: 1329:	(void)out;
+       1*: 1330:	CHECK_MEM(buf, len, want, sizeof(want) - 1);
+        1: 1331:}
+------------------
+basic_dump_has_no_nul_for_wide_characters:
+        1: 1314:TEST(basic_dump_has_no_nul_for_wide_characters)
+        -: 1315:{
+        1: 1316:	static const char want[] = "a\344\270\255b\360\237\221\215c\n";
+        1: 1317:	const char *out;
+        1: 1318:	size_t len = 0;
+        1: 1319:	char buf[256];
+        1: 1320:	ssize_t n;
+        -: 1321:
+        1: 1322:	reset(20, 3);
+        1: 1323:	feed("a\344\270\255b\360\237\221\215c");
+        1: 1324:	ioopen();
+        1: 1325:	feed("\033[1i");
+        2: 1326:	while ((n = read(iord, buf + len, sizeof(buf) - len)) > 0)
+        1: 1327:		len += n;
+        1: 1328:	out = ioread();
+        1: 1329:	(void)out;
+       1*: 1330:	CHECK_MEM(buf, len, want, sizeof(want) - 1);
+        1: 1331:}
+------------------
+t_reg_basic_dump_has_no_nul_for_wide_characters:
+        1: 1314:TEST(basic_dump_has_no_nul_for_wide_characters)
+------------------
+        -: 1332:
+        2: 1333:TEST(basic_wide_character_in_one_column)
+        -: 1334:{
+        -: 1335:	/* no room for two cells: it must not claim them */
+        1: 1336:	reset(1, 4);
+        1: 1337:	feed("\344\270\255");
+       1*: 1338:	CHECK(widecellsok());
+       1*: 1339:	CHECK_INT(cell(0, term.c.y)->u, 0x4e2d);
+       1*: 1340:	CHECK(!(cell(0, term.c.y)->mode & ATTR_WIDE));
+        1: 1341:	feed("\033[?7l\344\270\255\360\237\221\215\360\237\217\275");
+       1*: 1342:	CHECK(widecellsok());
+        1: 1343:}
+------------------
+basic_wide_character_in_one_column:
+        1: 1333:TEST(basic_wide_character_in_one_column)
+        -: 1334:{
+        -: 1335:	/* no room for two cells: it must not claim them */
+        1: 1336:	reset(1, 4);
+        1: 1337:	feed("\344\270\255");
+       1*: 1338:	CHECK(widecellsok());
+       1*: 1339:	CHECK_INT(cell(0, term.c.y)->u, 0x4e2d);
+       1*: 1340:	CHECK(!(cell(0, term.c.y)->mode & ATTR_WIDE));
+        1: 1341:	feed("\033[?7l\344\270\255\360\237\221\215\360\237\217\275");
+       1*: 1342:	CHECK(widecellsok());
+        1: 1343:}
+------------------
+t_reg_basic_wide_character_in_one_column:
+        1: 1333:TEST(basic_wide_character_in_one_column)
+------------------
+        -: 1344:
+        2: 1345:TEST(basic_wide_over_first_half_of_attributed_wide)
+        -: 1346:{
+        -: 1347:	/* the wide character at 1-2 is bold: its second half must go too */
+        1: 1348:	reset(10, 3);
+        1: 1349:	feed("a\033[1m\344\270\255\033[0m\r\346\226\207");
+       1*: 1350:	CHECK_STR(row(0), "\346\226\207");
+       1*: 1351:	CHECK(widecellsok());
+        1: 1352:}
+------------------
+basic_wide_over_first_half_of_attributed_wide:
+        1: 1345:TEST(basic_wide_over_first_half_of_attributed_wide)
+        -: 1346:{
+        -: 1347:	/* the wide character at 1-2 is bold: its second half must go too */
+        1: 1348:	reset(10, 3);
+        1: 1349:	feed("a\033[1m\344\270\255\033[0m\r\346\226\207");
+       1*: 1350:	CHECK_STR(row(0), "\346\226\207");
+       1*: 1351:	CHECK(widecellsok());
+        1: 1352:}
+------------------
+t_reg_basic_wide_over_first_half_of_attributed_wide:
+        1: 1345:TEST(basic_wide_over_first_half_of_attributed_wide)
+------------------
+        -: 1353:
+        2: 1354:TEST(basic_wrap_flag_of_wide_character_at_the_edge)
+        -: 1355:{
+        -: 1356:	/*
+        -: 1357:	 * the tab leaves the cursor on the second half, still waiting to
+        -: 1358:	 * wrap: the flag belongs on the first half, the second stays a
+        -: 1359:	 * plain dummy cell (it is not drawn only as such)
+        -: 1360:	 */
+        1: 1361:	reset(10, 3);
+        1: 1362:	feed("12345678\344\270\255\tX");
+       1*: 1363:	CHECK_INT(cell(9, 0)->mode, ATTR_WDUMMY);
+       1*: 1364:	CHECK(cell(8, 0)->mode & ATTR_WRAP);
+       1*: 1365:	CHECK(tlinewrapped(0));
+       1*: 1366:	CHECK_STR(row(0), "12345678\344\270\255");
+       1*: 1367:	CHECK_STR(row(1), "X");
+       1*: 1368:	CHECK(widecellsok());
+        1: 1369:}
+------------------
+basic_wrap_flag_of_wide_character_at_the_edge:
+        1: 1354:TEST(basic_wrap_flag_of_wide_character_at_the_edge)
+        -: 1355:{
+        -: 1356:	/*
+        -: 1357:	 * the tab leaves the cursor on the second half, still waiting to
+        -: 1358:	 * wrap: the flag belongs on the first half, the second stays a
+        -: 1359:	 * plain dummy cell (it is not drawn only as such)
+        -: 1360:	 */
+        1: 1361:	reset(10, 3);
+        1: 1362:	feed("12345678\344\270\255\tX");
+       1*: 1363:	CHECK_INT(cell(9, 0)->mode, ATTR_WDUMMY);
+       1*: 1364:	CHECK(cell(8, 0)->mode & ATTR_WRAP);
+       1*: 1365:	CHECK(tlinewrapped(0));
+       1*: 1366:	CHECK_STR(row(0), "12345678\344\270\255");
+       1*: 1367:	CHECK_STR(row(1), "X");
+       1*: 1368:	CHECK(widecellsok());
+        1: 1369:}
+------------------
+t_reg_basic_wrap_flag_of_wide_character_at_the_edge:
+        1: 1354:TEST(basic_wrap_flag_of_wide_character_at_the_edge)
+------------------
+        -: 1370:
+        2: 1371:TEST(basic_cursor_behind_wide_character_at_the_edge)
+        -: 1372:{
+        -: 1373:	/*
+        -: 1374:	 * a wide character in the last two columns leaves the cursor in the
+        -: 1375:	 * last column, waiting to wrap, as a narrow one does (and as xterm
+        -: 1376:	 * does): what moves relative to the cursor depends on it
+        -: 1377:	 */
+        1: 1378:	reset(10, 3);
+        1: 1379:	feed("12345678\344\270\255");
+       1*: 1380:	CHECK_INT(term.c.x, 9);
+       1*: 1381:	CHECK(term.c.state & CURSOR_WRAPNEXT);
+        1: 1382:	feed("\033[6n");
+       1*: 1383:	CHECK_STR(ttyout(), "\033[1;10R");
+        1: 1384:	draw();
+       1*: 1385:	CHECK_INT(rec.cursorx, 8);
+        1: 1386:	feed("\bX");
+       1*: 1387:	CHECK_STR(row(0), "12345678X");
+       1*: 1388:	CHECK_INT(term.c.x, 9);
+       1*: 1389:	CHECK(widecellsok());
+        -: 1390:
+        1: 1391:	reset(10, 3);
+        1: 1392:	feed("12345678\344\270\255\033[2DX");
+       1*: 1393:	CHECK_STR(row(0), "1234567X\344\270\255");
+        -: 1394:
+        1: 1395:	reset(10, 3);
+        1: 1396:	feed("\r\n12345678\344\270\255\033[AX");
+       1*: 1397:	CHECK_INT(cell(9, 0)->u, 'X');
+        -: 1398:
+        -: 1399:	/* it still wraps, and the row is marked on the first cell */
+        1: 1400:	reset(10, 3);
+        1: 1401:	feed("12345678\344\270\255Q");
+       1*: 1402:	CHECK_STR(row(0), "12345678\344\270\255");
+       1*: 1403:	CHECK_STR(row(1), "Q");
+       1*: 1404:	CHECK(tlinewrapped(0));
+       1*: 1405:	CHECK_INT(cell(9, 0)->mode, ATTR_WDUMMY);
+        -: 1406:
+        -: 1407:	/* a cell that becomes wide there */
+        1: 1408:	reset(10, 3);
+        1: 1409:	feed("12345678\342\232\240\357\270\217");
+       1*: 1410:	CHECK_INT(term.c.x, 9);
+       1*: 1411:	CHECK(term.c.state & CURSOR_WRAPNEXT);
+        1: 1412:	feed("\bX");
+       1*: 1413:	CHECK_STR(row(0), "12345678X");
+        -: 1414:
+        -: 1415:	/* and what joins the character is still added to it */
+        1: 1416:	reset(10, 3);
+        1: 1417:	feed("12345678\360\237\221\215\360\237\217\275Q");
+       1*: 1418:	CHECK_STR(row(0), "12345678\360\237\221\215\360\237\217\275");
+       1*: 1419:	CHECK_STR(row(1), "Q");
+        1: 1420:	reset(10, 3);
+        1: 1421:	feed("12345678\344\270\255\314\201Q");
+       1*: 1422:	CHECK_STR(row(0), "12345678\344\270\255\314\201");
+       1*: 1423:	CHECK_STR(row(1), "Q");
+       1*: 1424:	CHECK(widecellsok());
+        -: 1425:
+        -: 1426:	/* without autowrap the next one replaces it */
+        1: 1427:	reset(10, 3);
+        1: 1428:	feed("\033[?7l12345678\344\270\255\346\226\207");
+       1*: 1429:	CHECK_STR(row(0), "12345678\346\226\207");
+       1*: 1430:	CHECK(widecellsok());
+        1: 1431:}
+------------------
+basic_cursor_behind_wide_character_at_the_edge:
+        1: 1371:TEST(basic_cursor_behind_wide_character_at_the_edge)
+        -: 1372:{
+        -: 1373:	/*
+        -: 1374:	 * a wide character in the last two columns leaves the cursor in the
+        -: 1375:	 * last column, waiting to wrap, as a narrow one does (and as xterm
+        -: 1376:	 * does): what moves relative to the cursor depends on it
+        -: 1377:	 */
+        1: 1378:	reset(10, 3);
+        1: 1379:	feed("12345678\344\270\255");
+       1*: 1380:	CHECK_INT(term.c.x, 9);
+       1*: 1381:	CHECK(term.c.state & CURSOR_WRAPNEXT);
+        1: 1382:	feed("\033[6n");
+       1*: 1383:	CHECK_STR(ttyout(), "\033[1;10R");
+        1: 1384:	draw();
+       1*: 1385:	CHECK_INT(rec.cursorx, 8);
+        1: 1386:	feed("\bX");
+       1*: 1387:	CHECK_STR(row(0), "12345678X");
+       1*: 1388:	CHECK_INT(term.c.x, 9);
+       1*: 1389:	CHECK(widecellsok());
+        -: 1390:
+        1: 1391:	reset(10, 3);
+        1: 1392:	feed("12345678\344\270\255\033[2DX");
+       1*: 1393:	CHECK_STR(row(0), "1234567X\344\270\255");
+        -: 1394:
+        1: 1395:	reset(10, 3);
+        1: 1396:	feed("\r\n12345678\344\270\255\033[AX");
+       1*: 1397:	CHECK_INT(cell(9, 0)->u, 'X');
+        -: 1398:
+        -: 1399:	/* it still wraps, and the row is marked on the first cell */
+        1: 1400:	reset(10, 3);
+        1: 1401:	feed("12345678\344\270\255Q");
+       1*: 1402:	CHECK_STR(row(0), "12345678\344\270\255");
+       1*: 1403:	CHECK_STR(row(1), "Q");
+       1*: 1404:	CHECK(tlinewrapped(0));
+       1*: 1405:	CHECK_INT(cell(9, 0)->mode, ATTR_WDUMMY);
+        -: 1406:
+        -: 1407:	/* a cell that becomes wide there */
+        1: 1408:	reset(10, 3);
+        1: 1409:	feed("12345678\342\232\240\357\270\217");
+       1*: 1410:	CHECK_INT(term.c.x, 9);
+       1*: 1411:	CHECK(term.c.state & CURSOR_WRAPNEXT);
+        1: 1412:	feed("\bX");
+       1*: 1413:	CHECK_STR(row(0), "12345678X");
+        -: 1414:
+        -: 1415:	/* and what joins the character is still added to it */
+        1: 1416:	reset(10, 3);
+        1: 1417:	feed("12345678\360\237\221\215\360\237\217\275Q");
+       1*: 1418:	CHECK_STR(row(0), "12345678\360\237\221\215\360\237\217\275");
+       1*: 1419:	CHECK_STR(row(1), "Q");
+        1: 1420:	reset(10, 3);
+        1: 1421:	feed("12345678\344\270\255\314\201Q");
+       1*: 1422:	CHECK_STR(row(0), "12345678\344\270\255\314\201");
+       1*: 1423:	CHECK_STR(row(1), "Q");
+       1*: 1424:	CHECK(widecellsok());
+        -: 1425:
+        -: 1426:	/* without autowrap the next one replaces it */
+        1: 1427:	reset(10, 3);
+        1: 1428:	feed("\033[?7l12345678\344\270\255\346\226\207");
+       1*: 1429:	CHECK_STR(row(0), "12345678\346\226\207");
+       1*: 1430:	CHECK(widecellsok());
+        1: 1431:}
+------------------
+t_reg_basic_cursor_behind_wide_character_at_the_edge:
+        1: 1371:TEST(basic_cursor_behind_wide_character_at_the_edge)
+------------------
+        -: 1432:
+        2: 1433:TEST(basic_escape_sequences_with_intermediate_bytes)
+        -: 1434:{
+        -: 1435:	/* nothing of a sequence st does not know is printed */
+        1: 1436:	static const char *seq[] = {
+        -: 1437:		"\033 F", "\033 G",       /* 7 and 8 bit controls */
+        -: 1438:		"\033 L", "\033-A", "\033.A", "\033/A", "\033$B",
+        -: 1439:		"\033$(D", "\033!@", "\033\"C", "\033&4", "\033 !F",
+        -: 1440:	};
+        1: 1441:	size_t i;
+        -: 1442:
+       13: 1443:	for (i = 0; i < LEN(seq); i++) {
+       12: 1444:		reset(20, 3);
+       12: 1445:		feed(seq[i]);
+      12*: 1446:		CHECK_INT(term.esc, 0);
+       12: 1447:		feed("x");
+       12: 1448:		if (strcmp(row(0), "x"))
+      12*: 1449:			T_FAIL("sequence %zu leaves \"%s\"", i, row(0));
+        -: 1450:	}
+        -: 1451:	/* control characters in it are carried out, CAN ends it */
+        1: 1452:	reset(20, 3);
+        1: 1453:	feed("ab\033 \bFc");
+       1*: 1454:	CHECK_STR(row(0), "ac");
+        1: 1455:	feed("\r\033[2K\033 \030Fd");
+       1*: 1456:	CHECK_STR(row(0), "Fd");
+        -: 1457:	/* a new sequence takes its place */
+        1: 1458:	feed("\r\033[2K\033 \033[1me");
+       1*: 1459:	CHECK_INT(cell(0, 0)->mode, ATTR_BOLD);
+       1*: 1460:	CHECK_STR(row(0), "e");
+        -: 1461:	/* the known ones are what they were */
+        1: 1462:	reset(5, 2);
+        1: 1463:	feed("\033#8\033(0q\033(Bq");
+       1*: 1464:	CHECK_STR(row(1), "EEEEE");
+       1*: 1465:	CHECK_STR(row(0), "\342\224\200qEEE");
+        1: 1466:}
+------------------
+basic_escape_sequences_with_intermediate_bytes:
+        1: 1433:TEST(basic_escape_sequences_with_intermediate_bytes)
+        -: 1434:{
+        -: 1435:	/* nothing of a sequence st does not know is printed */
+        1: 1436:	static const char *seq[] = {
+        -: 1437:		"\033 F", "\033 G",       /* 7 and 8 bit controls */
+        -: 1438:		"\033 L", "\033-A", "\033.A", "\033/A", "\033$B",
+        -: 1439:		"\033$(D", "\033!@", "\033\"C", "\033&4", "\033 !F",
+        -: 1440:	};
+        1: 1441:	size_t i;
+        -: 1442:
+       13: 1443:	for (i = 0; i < LEN(seq); i++) {
+       12: 1444:		reset(20, 3);
+       12: 1445:		feed(seq[i]);
+      12*: 1446:		CHECK_INT(term.esc, 0);
+       12: 1447:		feed("x");
+       12: 1448:		if (strcmp(row(0), "x"))
+      12*: 1449:			T_FAIL("sequence %zu leaves \"%s\"", i, row(0));
+        -: 1450:	}
+        -: 1451:	/* control characters in it are carried out, CAN ends it */
+        1: 1452:	reset(20, 3);
+        1: 1453:	feed("ab\033 \bFc");
+       1*: 1454:	CHECK_STR(row(0), "ac");
+        1: 1455:	feed("\r\033[2K\033 \030Fd");
+       1*: 1456:	CHECK_STR(row(0), "Fd");
+        -: 1457:	/* a new sequence takes its place */
+        1: 1458:	feed("\r\033[2K\033 \033[1me");
+       1*: 1459:	CHECK_INT(cell(0, 0)->mode, ATTR_BOLD);
+       1*: 1460:	CHECK_STR(row(0), "e");
+        -: 1461:	/* the known ones are what they were */
+        1: 1462:	reset(5, 2);
+        1: 1463:	feed("\033#8\033(0q\033(Bq");
+       1*: 1464:	CHECK_STR(row(1), "EEEEE");
+       1*: 1465:	CHECK_STR(row(0), "\342\224\200qEEE");
+        1: 1466:}
+------------------
+t_reg_basic_escape_sequences_with_intermediate_bytes:
+        1: 1433:TEST(basic_escape_sequences_with_intermediate_bytes)
+------------------

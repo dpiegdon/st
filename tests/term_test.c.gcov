@@ -1,0 +1,325 @@
+        -:    0:Source:term_test.c
+        -:    0:Graph:build/term_test.gcno
+        -:    0:Data:build/term_test.gcda
+        -:    0:Runs:1
+        -:    1:/* See LICENSE file for copyright and license details. */
+        -:    2:/*
+        -:    3: * Tests of the terminal itself (st.c): escape sequence parser, screen,
+        -:    4: * selection, tty output. st.c is included, so its static functions and
+        -:    5: * state are in reach; the window system side (win.h) is replaced by stubs
+        -:    6: * that record what the terminal asked for. No X server is needed.
+        -:    7: */
+        -:    8:#include <fcntl.h>
+        -:    9:#include <locale.h>
+        -:   10:#include <time.h>
+        -:   11:
+        -:   12:#include "st.c"
+        -:   13:#include "t.h"
+        -:   14:
+        -:   15:/* what config.h provides for st.c */
+        -:   16:char *utmp = NULL;
+        -:   17:char *scroll = NULL;
+        -:   18:char *stty_args = "stty raw pass8 nl -echo -iexten -cstopb 38400";
+        -:   19:char *vtiden = "\033[?6c";
+        -:   20:wchar_t *worddelimiters = L" ";
+        -:   21:int allowaltscreen = 1;
+        -:   22:int allowwindowops = 0;
+        -:   23:char *termname = "st-256color";
+        -:   24:unsigned int tabspaces = 8;
+        -:   25:unsigned int defaultfg = 258;
+        -:   26:unsigned int defaultbg = 259;
+        -:   27:unsigned int defaultcs = 256;
+        -:   28:char *iso14755_cmd = "true";
+        -:   29:
+        -:   30:/* win.h stubs, recording */
+        -:   31:static struct {
+        -:   32:	int bell;
+        -:   33:	int cursor[16], ncursor;        /* arguments of xsetcursor */
+        -:   34:	char title[8192], icontitle[8192];
+        -:   35:	int ntitle, nicontitle;
+        -:   36:	char *sel;                      /* last xsetsel */
+        -:   37:	int clipcopy;
+        -:   38:	int clusterchanged;
+        -:   39:	int modeset, modeclear;         /* win mode bits set and cleared */
+        -:   40:	int drawn[512], ndrawn;         /* rows given to xdrawline */
+        -:   41:	int cursorx, cursory, ncursordraw;
+        -:   42:} rec;
+        -:   43:
+     7422:   44:void xbell(void) { rec.bell++; }
+        1:   45:void xclipcopy(void) { rec.clipcopy++; }
+    64396:   46:void xclusterchanged(unsigned int i) { rec.clusterchanged++; }
+    #####:   47:void xfinishdraw(void) { }
+    #####:   48:void xloadcols(void) { }
+     1054:   49:int xstartdraw(void) { return 1; }
+    #####:   50:void xximspot(int x, int y) { }
+    #####:   51:void xsetpointermotion(int set) { }
+        -:   52:
+        -:   53:void
+     1054:   54:xdrawcursor(int cx, int cy, Glyph g, int ox, int oy, Glyph og)
+        -:   55:{
+     1054:   56:	rec.cursorx = cx;
+     1054:   57:	rec.cursory = cy;
+     1054:   58:	rec.ncursordraw++;
+     1054:   59:}
+        -:   60:
+        -:   61:void
+     6691:   62:xdrawline(Line line, int x1, int y, int x2)
+        -:   63:{
+     6691:   64:	if (rec.ndrawn < (int)LEN(rec.drawn))
+     6691:   65:		rec.drawn[rec.ndrawn++] = y;
+     6691:   66:}
+        -:   67:
+        -:   68:int
+     3804:   69:xsetcolorname(int x, const char *name)
+        -:   70:{
+     3804:   71:	return !BETWEEN(x, 0, 259);
+        -:   72:}
+        -:   73:
+        -:   74:int
+        5:   75:xgetcolor(int x, unsigned char *r, unsigned char *g, unsigned char *b)
+        -:   76:{
+        5:   77:	if (!BETWEEN(x, 0, 259))
+        -:   78:		return 1;
+        3:   79:	*r = x & 0xff;
+        3:   80:	*g = 0x80;
+        3:   81:	*b = 0x40;
+        3:   82:	return 0;
+        -:   83:}
+        -:   84:
+        -:   85:void
+     1575:   86:xseticontitle(char *p)
+        -:   87:{
+     1575:   88:	rec.nicontitle++;
+     1575:   89:	snprintf(rec.icontitle, sizeof(rec.icontitle), "%s", p ? p : "(null)");
+     1575:   90:}
+        -:   91:
+        -:   92:void
+     8988:   93:xsettitle(char *p)
+        -:   94:{
+     8988:   95:	rec.ntitle++;
+     8988:   96:	snprintf(rec.title, sizeof(rec.title), "%s", p ? p : "(null)");
+     8988:   97:}
+        -:   98:
+        -:   99:int
+     7231:  100:xsetcursor(int cursor)
+        -:  101:{
+     7231:  102:	if (rec.ncursor < (int)LEN(rec.cursor))
+     4786:  103:		rec.cursor[rec.ncursor++] = cursor;
+     7231:  104:	return !BETWEEN(cursor, 0, 8);
+        -:  105:}
+        -:  106:
+        -:  107:void
+    15055:  108:xsetmode(int set, unsigned int flags)
+        -:  109:{
+    15055:  110:	if (set)
+      273:  111:		rec.modeset |= flags;
+        -:  112:	else
+    14782:  113:		rec.modeclear |= flags;
+    15055:  114:}
+        -:  115:
+        -:  116:void
+        1:  117:xsetsel(char *str)
+        -:  118:{
+        1:  119:	free(rec.sel);
+        1:  120:	rec.sel = str;
+        1:  121:}
+        -:  122:
+        -:  123:/* helpers */
+        -:  124:static int ttyrd = -1;  /* read end of what the terminal writes to the tty */
+        -:  125:static int iofd0;       /* where media copy prints when st starts */
+        -:  126:
+        -:  127:/* everything the terminal wrote to the tty since the last call */
+        -:  128:static const char *
+      947:  129:ttyout(void)
+        -:  130:{
+      947:  131:	static char buf[65536];
+      947:  132:	ssize_t n, len = 0;
+        -:  133:
+     1216:  134:	while ((n = read(ttyrd, buf + len, sizeof(buf) - 1 - len)) > 0)
+      269:  135:		len += n;
+      947:  136:	buf[len] = '\0';
+      947:  137:	return buf;
+        -:  138:}
+        -:  139:
+        -:  140:/*
+        -:  141: * Start the shell script as the program of the terminal (ttynew), as st
+        -:  142: * does on startup, and return what it wrote to the tty up to the mark it
+        -:  143: * prints at its end.
+        -:  144: */
+        -:  145:static const char *
+        2:  146:shell(const char *script)
+        -:  147:{
+        2:  148:	static char buf[65536];
+        2:  149:	char cmd[4096], *args[] = { "/bin/sh", "-c", cmd, NULL };
+        2:  150:	size_t len = 0;
+        2:  151:	ssize_t n;
+        2:  152:	int saved = cmdfd, tries = 0;
+        2:  153:	struct timespec ts = { 0, 10 * 1000 * 1000 };
+        2:  154:	char *end;
+        -:  155:
+        -:  156:	/* the script waits: st leaves when its child does */
+        2:  157:	snprintf(cmd, sizeof(cmd), "%s\nprintf '<END>'; read x", script);
+        2:  158:	ttynew(NULL, "/bin/sh", NULL, args);
+        2:  159:	fcntl(cmdfd, F_SETFL, O_NONBLOCK);
+        2:  160:	buf[0] = '\0';
+        6:  161:	while (!strstr(buf, "<END>") && tries++ < 1000) {
+        4:  162:		if ((n = read(cmdfd, buf + len, sizeof(buf) - 1 - len)) > 0) {
+        2:  163:			len += n;
+        2:  164:			buf[len] = '\0';
+        -:  165:		} else {
+        2:  166:			nanosleep(&ts, NULL);
+        -:  167:		}
+        -:  168:	}
+        2:  169:	signal(SIGCHLD, SIG_DFL);
+        2:  170:	kill(pid, SIGKILL);
+        2:  171:	waitpid(pid, NULL, 0);
+        2:  172:	close(cmdfd);
+        2:  173:	cmdfd = saved;
+        2:  174:	if ((end = strstr(buf, "<END>")))
+        2:  175:		*end = '\0';
+        -:  176:	else
+    #####:  177:		snprintf(buf, sizeof(buf), "(the script did not finish)");
+        2:  178:	return buf;
+        -:  179:}
+        -:  180:
+        -:  181:/* a fresh terminal of the given size, all recorded state forgotten */
+        -:  182:static void
+      604:  183:reset(int col, int row)
+        -:  184:{
+      604:  185:	int p[2];
+        -:  186:
+      604:  187:	if (ttyrd == -1) {
+        1:  188:		if (pipe(p) < 0)
+    #####:  189:			die("pipe: %s\n", strerror(errno));
+        1:  190:		ttyrd = p[0];
+        1:  191:		cmdfd = p[1];
+        1:  192:		fcntl(ttyrd, F_SETFL, O_NONBLOCK);
+        -:  193:	}
+      604:  194:	ttyout();
+      604:  195:	free(rec.sel);
+      604:  196:	memset(&rec, 0, sizeof(rec));
+     604*:  197:	if (iofd != iofd0 && iofd > 2)
+    #####:  198:		close(iofd);
+      604:  199:	iofd = iofd0;
+      604:  200:	gc.x = -1;
+      604:  201:	memset(&csiescseq, 0, sizeof(csiescseq));
+      604:  202:	tnew(col, row);
+      604:  203:	selinit();
+      604:  204:}
+        -:  205:
+        -:  206:static void
+    63407:  207:feedn(const char *s, size_t n)
+        -:  208:{
+    63407:  209:	twrite(s, n, 0);
+    63407:  210:}
+        -:  211:
+        -:  212:static void
+      685:  213:feed(const char *s)
+        -:  214:{
+      685:  215:	feedn(s, strlen(s));
+      685:  216:}
+        -:  217:
+        -:  218:/* text of cells x1..x2 of row y: clusters expanded, wide dummies skipped */
+        -:  219:static const char *
+      248:  220:cells(int y, int x1, int x2)
+        -:  221:{
+      248:  222:	static char buf[4][16384];
+      248:  223:	static int cur;
+      248:  224:	char *p = buf[cur = (cur + 1) % 4];
+      248:  225:	const Rune *cp;
+      248:  226:	const Glyph *g;
+      248:  227:	int x, i, n;
+        -:  228:
+     3731:  229:	for (x = x1; x <= x2 && x < term.col; x++) {
+     3483:  230:		g = &term.line[y][x];
+     3483:  231:		if (g->mode & ATTR_WDUMMY)
+       28:  232:			continue;
+     3455:  233:		if ((n = clusterget(g->u, &cp))) {
+       64:  234:			for (i = 0; i < n; i++)
+       45:  235:				p += utf8encode(cp[i], p);
+        -:  236:		} else {
+     3436:  237:			p += utf8encode(g->u, p);
+        -:  238:		}
+        -:  239:	}
+      248:  240:	*p = '\0';
+      248:  241:	return buf[cur];
+        -:  242:}
+        -:  243:
+        -:  244:/* text of row y without trailing blanks */
+        -:  245:static const char *
+      241:  246:row(int y)
+        -:  247:{
+      241:  248:	char *s = (char *)cells(y, 0, term.col - 1);
+      241:  249:	size_t n = strlen(s);
+        -:  250:
+     3022:  251:	while (n > 0 && s[n-1] == ' ')
+     2781:  252:		s[--n] = '\0';
+      241:  253:	return s;
+        -:  254:}
+        -:  255:
+        -:  256:static Glyph *
+  1658501:  257:cell(int x, int y)
+        -:  258:{
+  1658501:  259:	return &term.line[y][x];
+        -:  260:}
+        -:  261:
+        -:  262:/* select from one cell to another like the mouse does */
+        -:  263:static void
+       25:  264:mark(int x1, int y1, int x2, int y2, int type)
+        -:  265:{
+       25:  266:	selstart(x1, y1, 0);
+       25:  267:	selextend(x2, y2, type, 0);
+       25:  268:	selextend(x2, y2, type, 1);
+       25:  269:}
+        -:  270:
+        -:  271:/* ... and copy */
+        -:  272:static const char *
+       18:  273:copy(int x1, int y1, int x2, int y2, int type)
+        -:  274:{
+       18:  275:	static char buf[16384];
+       18:  276:	char *s;
+        -:  277:
+       18:  278:	mark(x1, y1, x2, y2, type);
+       18:  279:	s = getsel();
+       18:  280:	snprintf(buf, sizeof(buf), "%s", s ? s : "(null)");
+       18:  281:	free(s);
+       18:  282:	return buf;
+        -:  283:}
+        -:  284:
+        -:  285:/* every wide cell has its dummy, every dummy its wide cell */
+        -:  286:static int
+    12054:  287:widecellsok(void)
+        -:  288:{
+    12054:  289:	int x, y;
+        -:  290:
+    89599:  291:	for (y = 0; y < term.row; y++) {
+  1707587:  292:		for (x = 0; x < term.col; x++) {
+  1630042:  293:			if ((cell(x, y)->mode & ATTR_WIDE) && (x + 1 >= term.col ||
+    14136:  294:			    cell(x + 1, y)->mode != ATTR_WDUMMY))
+        -:  295:				return 0;
+  1630042:  296:			if ((cell(x, y)->mode & ATTR_WDUMMY) && (x == 0 ||
+    14136:  297:			    !(cell(x - 1, y)->mode & ATTR_WIDE)))
+        -:  298:				return 0;
+        -:  299:		}
+        -:  300:	}
+        -:  301:	return 1;
+        -:  302:}
+        -:  303:
+        -:  304:#include "t_commits.c"
+        -:  305:#include "t_color.c"
+        -:  306:#include "t_basic.c"
+        -:  307:
+        -:  308:int
+        1:  309:main(int argc, char *argv[])
+        -:  310:{
+        1:  311:	int fd;
+        -:  312:
+        -:  313:	/* the terminal reports bad sequences on stderr: keep them in a log */
+        1:  314:	if (argc > 2 && (fd = open(argv[2], O_WRONLY|O_CREAT|O_TRUNC, 0666)) >= 0)
+        1:  315:		dup2(fd, 2);
+       1*:  316:	if (!setlocale(LC_CTYPE, "C.UTF-8") && !setlocale(LC_CTYPE, "en_US.UTF-8")
+    #####:  317:	    && !setlocale(LC_CTYPE, ""))
+    #####:  318:		die("no UTF-8 locale\n");
+        1:  319:	iofd0 = iofd;
+        1:  320:	return t_main(argc, argv);
+        -:  321:}

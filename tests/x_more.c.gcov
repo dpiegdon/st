@@ -1,0 +1,1329 @@
+        -:    0:Source:x_more.c
+        -:    0:Graph:build/x_test-x_test.gcno
+        -:    0:Data:build/x_test-x_test.gcda
+        -:    0:Runs:1
+        -:    1:/* See LICENSE file for copyright and license details. */
+        -:    2:/*
+        -:    3: * More of the window side: selections exchanged with another client,
+        -:    4: * incremental transfers, bell and urgency, XEMBED, visibility. Included
+        -:    5: * by x_test.c.
+        -:    6: *
+        -:    7: * The other client is a second connection to the X server in the same
+        -:    8: * process: the tests decide who runs when, so there are no races.
+        -:    9: */
+        -:   10:
+        -:   11:enum { PEER_IDLE, PEER_SENDING, PEER_LAST, PEER_DONE, PEER_REFUSED };
+        -:   12:
+        -:   13:/* another client that owns a selection */
+        -:   14:typedef struct {
+        -:   15:	Display *dpy;
+        -:   16:	Window win;
+        -:   17:	Atom sel;
+        -:   18:	const char *data;
+        -:   19:	size_t len, ofs, chunk;
+        -:   20:	int refuse;
+        -:   21:	int state;
+        -:   22:	int nchunks;            /* chunks sent, without the empty last one */
+        -:   23:	Window req;             /* requestor and its property */
+        -:   24:	Atom prop;
+        -:   25:} Peer;
+        -:   26:
+        -:   27:static char *got;               /* what st wrote to its child */
+        -:   28:static size_t ngot;
+        -:   29:
+        -:   30:/* read the tty all the time: st blocks when the pipe is full */
+        -:   31:static void
+      855:   32:drain(void)
+        -:   33:{
+     1229:   34:	const char *s;
+     1229:   35:	size_t len;
+        -:   36:
+     1603:   37:	for (;;) {
+     1229:   38:		s = ttyout(&len);
+     1229:   39:		if (!len)
+      855:   40:			return;
+      374:   41:		got = xrealloc(got, ngot + len + 1);
+      374:   42:		memcpy(got + ngot, s, len);
+      374:   43:		ngot += len;
+      374:   44:		got[ngot] = '\0';
+        -:   45:	}
+        -:   46:}
+        -:   47:
+        -:   48:static void
+       35:   49:gotreset(void)
+        -:   50:{
+       35:   51:	drain();
+       35:   52:	got = xrealloc(got, 1);
+       35:   53:	got[0] = '\0';
+       35:   54:	ngot = 0;
+       35:   55:}
+        -:   56:
+        -:   57:/* let st handle at most max of the waiting events */
+        -:   58:static int
+      587:   59:ststep(int max)
+        -:   60:{
+      587:   61:	XEvent ev;
+      587:   62:	int n;
+        -:   63:
+      587:   64:	XSync(xw.dpy, False);
+     1975:   65:	for (n = 0; n < max && XPending(xw.dpy); n++) {
+      801:   66:		XNextEvent(xw.dpy, &ev);
+      801:   67:		if (!XFilterEvent(&ev, None) && handler[ev.type])
+      795:   68:			(handler[ev.type])(&ev);
+      801:   69:		drain();
+        -:   70:	}
+      587:   71:	XSync(xw.dpy, False);
+      587:   72:	return n;
+        -:   73:}
+        -:   74:
+        -:   75:static int
+       18:   76:peeropen(Peer *p)
+        -:   77:{
+       18:   78:	memset(p, 0, sizeof(*p));
+       18:   79:	if (!(p->dpy = XOpenDisplay(NULL)))
+        -:   80:		return 0;
+       18:   81:	p->win = XCreateSimpleWindow(p->dpy, DefaultRootWindow(p->dpy),
+        -:   82:			0, 0, 10, 10, 0, 0, 0);
+       18:   83:	XSync(p->dpy, False);
+       18:   84:	return 1;
+        -:   85:}
+        -:   86:
+        -:   87:static void
+       21:   88:peerclose(Peer *p)
+        -:   89:{
+       21:   90:	if (p->dpy)
+       18:   91:		XCloseDisplay(p->dpy);
+       21:   92:	p->dpy = NULL;
+       21:   93:}
+        -:   94:
+        -:   95:static void
+       17:   96:peerown(Peer *p, Atom sel, const char *data, size_t len, size_t chunk)
+        -:   97:{
+       17:   98:	p->sel = sel;
+       17:   99:	p->data = data;
+       17:  100:	p->len = len;
+       17:  101:	p->chunk = chunk;
+       17:  102:	p->ofs = p->nchunks = 0;
+       17:  103:	p->state = PEER_IDLE;
+       17:  104:	XSetSelectionOwner(p->dpy, sel, p->win, CurrentTime);
+       17:  105:	XSync(p->dpy, False);
+      17*:  106:	CHECK(XGetSelectionOwner(p->dpy, sel) == p->win);
+       17:  107:}
+        -:  108:
+        -:  109:/* the owner's side of the ICCCM: answer requests, send chunks */
+        -:  110:static int
+      511:  111:peerstep(Peer *p)
+        -:  112:{
+      511:  113:	XEvent ev, re;
+      511:  114:	Atom incr = XInternAtom(p->dpy, "INCR", False);
+      511:  115:	Atom utf8 = XInternAtom(p->dpy, "UTF8_STRING", False);
+      511:  116:	size_t n;
+      511:  117:	long size;
+      511:  118:	int nev;
+        -:  119:
+      511:  120:	XSync(p->dpy, False);
+     1824:  121:	for (nev = 0; XPending(p->dpy); nev++) {
+      802:  122:		XNextEvent(p->dpy, &ev);
+      802:  123:		if (ev.type == SelectionRequest) {
+       16:  124:			memset(&re, 0, sizeof(re));
+       16:  125:			re.xselection.type = SelectionNotify;
+       16:  126:			re.xselection.requestor = ev.xselectionrequest.requestor;
+       16:  127:			re.xselection.selection = ev.xselectionrequest.selection;
+       16:  128:			re.xselection.target = ev.xselectionrequest.target;
+       16:  129:			re.xselection.time = ev.xselectionrequest.time;
+       16:  130:			re.xselection.property = None;
+       16:  131:			if (p->refuse || ev.xselectionrequest.target != utf8) {
+        2:  132:				p->state = PEER_REFUSED;
+        -:  133:			} else {
+       14:  134:				p->req = ev.xselectionrequest.requestor;
+       14:  135:				p->prop = ev.xselectionrequest.property;
+       14:  136:				re.xselection.property = p->prop;
+       14:  137:				size = p->len;
+       14:  138:				XSelectInput(p->dpy, p->req, PropertyChangeMask);
+       14:  139:				XChangeProperty(p->dpy, p->req, p->prop, incr,
+        -:  140:						32, PropModeReplace,
+        -:  141:						(uchar *)&size, 1);
+       14:  142:				p->state = PEER_SENDING;
+        -:  143:			}
+       16:  144:			XSendEvent(p->dpy, re.xselection.requestor, False, 0,
+        -:  145:					&re);
+      786:  146:		} else if (ev.type == PropertyNotify &&
+      786:  147:		           ev.xproperty.state == PropertyDelete &&
+      393:  148:		           ev.xproperty.window == p->req &&
+      393:  149:		           ev.xproperty.atom == p->prop) {
+      393:  150:			if (p->state == PEER_LAST)
+       11:  151:				p->state = PEER_DONE;
+      393:  152:			if (p->state != PEER_SENDING)
+       11:  153:				continue;
+      382:  154:			n = MIN(p->chunk, p->len - p->ofs);
+      382:  155:			XChangeProperty(p->dpy, p->req, p->prop, utf8, 8,
+        -:  156:					PropModeReplace,
+      382:  157:					(const uchar *)p->data + p->ofs, n);
+      382:  158:			p->ofs += n;
+      382:  159:			if (n)
+      371:  160:				p->nchunks++;
+        -:  161:			else
+       11:  162:				p->state = PEER_LAST;
+        -:  163:		}
+        -:  164:	}
+      511:  165:	XSync(p->dpy, False);
+      511:  166:	return nev;
+        -:  167:}
+        -:  168:
+        -:  169:/*
+        -:  170: * Run both sides until the owner has sent maxchunks chunks, is through or
+        -:  171: * nothing happens any more. All events are local: 50 idle rounds of 1 ms
+        -:  172: * are the end.
+        -:  173: */
+        -:  174:static void
+       16:  175:transfer(Peer *p, int maxchunks)
+        -:  176:{
+       16:  177:	struct timespec ts = { 0, 1000 * 1000 };
+       16:  178:	int i, idle, n;
+        -:  179:
+      525:  180:	for (i = idle = 0; i < 20000 && idle < 50; i++) {
+      523:  181:		n = ststep(1000);
+      523:  182:		if (p->state == PEER_DONE || p->nchunks >= maxchunks)
+        -:  183:			break;
+      509:  184:		n += peerstep(p);
+      609:  185:		idle = n ? 0 : idle + 1;
+      100:  186:		if (!n)
+      100:  187:			nanosleep(&ts, NULL);
+        -:  188:	}
+       16:  189:	ststep(1000);
+       16:  190:	drain();
+       16:  191:}
+        -:  192:
+        -:  193:/* numbered lines: a lost, doubled or moved piece shows */
+        -:  194:static char *
+       13:  195:pattern(size_t len)
+        -:  196:{
+       13:  197:	char *s = xmalloc(len + 16);
+       13:  198:	size_t i;
+        -:  199:
+   125952:  200:	for (i = 0; i < len; i += 10)
+   125926:  201:		snprintf(s + i, 16, "%07zu\303\251\n", (i / 10) % 10000000);
+       13:  202:	s[len] = '\0';
+       13:  203:	return s;
+        -:  204:}
+        -:  205:
+        -:  206:/* the data as it is typed: a newline is the return key */
+        -:  207:static char *
+       30:  208:typed(const char *data, size_t len, const char *pre, const char *post)
+        -:  209:{
+       30:  210:	size_t npre = strlen(pre), i;
+       30:  211:	char *s = xmalloc(npre + len + strlen(post) + 1);
+        -:  212:
+       30:  213:	memcpy(s, pre, npre);
+  1242262:  214:	for (i = 0; i < len; i++)
+  2360244:  215:		s[npre + i] = data[i] == '\n' ? '\r' : data[i];
+       30:  216:	strcpy(s + npre + len, post);
+       30:  217:	return s;
+        -:  218:}
+        -:  219:
+        -:  220:static int
+        -:  221:count(const char *s, const char *what)
+        -:  222:{
+        -:  223:	int n;
+        -:  224:
+        -:  225:	for (n = 0; (s = strstr(s, what)); s += strlen(what))
+        -:  226:		n++;
+        -:  227:	return n;
+        -:  228:}
+        -:  229:
+        -:  230:/* back to what the other tests expect */
+        -:  231:static void
+       16:  232:pasteend(Peer *p)
+        -:  233:{
+       16:  234:	Atom clipboard = XInternAtom(xw.dpy, "CLIPBOARD", False);
+        -:  235:
+       16:  236:	peerclose(p);
+       16:  237:	ststep(1000);
+       16:  238:	MODBIT(xw.attrs.event_mask, 0, PropertyChangeMask);
+       16:  239:	XChangeWindowAttributes(xw.dpy, xw.win, CWEventMask, &xw.attrs);
+       16:  240:	XDeleteProperty(xw.dpy, xw.win, XA_PRIMARY);
+       16:  241:	XDeleteProperty(xw.dpy, xw.win, clipboard);
+       16:  242:	XSetSelectionOwner(xw.dpy, XA_PRIMARY, None, CurrentTime);
+       16:  243:	XSetSelectionOwner(xw.dpy, clipboard, None, CurrentTime);
+       16:  244:	ststep(1000);
+       16:  245:	selclear();
+       16:  246:	clear();
+       16:  247:	gotreset();
+       16:  248:	free(got);
+       16:  249:	got = NULL;
+      16*:  250:	CHECK_INT(nxerror, 0);
+       16:  251:	nxerror = 0;
+       16:  252:}
+        -:  253:
+        -:  254:static void
+        9:  255:incrpaste(Atom sel, void (*pastefn)(const Arg *), size_t len, size_t chunk)
+        -:  256:{
+        9:  257:	Peer p;
+        9:  258:	char *data, *want;
+        -:  259:
+        9:  260:	if (!peeropen(&p))
+    #####:  261:		SKIP("no second connection to the X server");
+        9:  262:	clear();
+        9:  263:	gotreset();
+        9:  264:	data = pattern(len);
+        9:  265:	want = typed(data, len, "", "");
+        9:  266:	peerown(&p, sel, data, len, chunk);
+        9:  267:	pastefn(NULL);
+        9:  268:	transfer(&p, INT_MAX);
+       9*:  269:	CHECK_INT(p.state, PEER_DONE);
+       9*:  270:	CHECK_INT(p.nchunks, (len + chunk - 1) / chunk);
+       9*:  271:	CHECK_MEM(got, ngot, want, len);
+        -:  272:	/* the end of the transfer: st does not listen any longer */
+       9*:  273:	CHECK(!(xw.attrs.event_mask & PropertyChangeMask));
+        9:  274:	free(data);
+        9:  275:	free(want);
+        9:  276:	pasteend(&p);
+        -:  277:}
+        -:  278:
+        -:  279:/* incremental transfers */
+        2:  280:TEST(x_incr_paste_primary)
+        -:  281:{
+        1:  282:	size_t len = 300 * 1024 + 7;
+        -:  283:
+        -:  284:	/* more than fits into a plain request */
+       1*:  285:	CHECK(len > (size_t)XMaxRequestSize(xw.dpy) * 4);
+        1:  286:	incrpaste(XA_PRIMARY, selpaste, len, 16 * 1024);
+        1:  287:}
+------------------
+x_incr_paste_primary:
+        1:  280:TEST(x_incr_paste_primary)
+        -:  281:{
+        1:  282:	size_t len = 300 * 1024 + 7;
+        -:  283:
+        -:  284:	/* more than fits into a plain request */
+       1*:  285:	CHECK(len > (size_t)XMaxRequestSize(xw.dpy) * 4);
+        1:  286:	incrpaste(XA_PRIMARY, selpaste, len, 16 * 1024);
+        1:  287:}
+------------------
+t_reg_x_incr_paste_primary:
+        1:  280:TEST(x_incr_paste_primary)
+------------------
+        -:  288:
+        2:  289:TEST(x_incr_paste_clipboard)
+        -:  290:{
+        1:  291:	incrpaste(XInternAtom(xw.dpy, "CLIPBOARD", False), clippaste,
+        -:  292:			400 * 1024, 16 * 1024);
+        1:  293:}
+------------------
+x_incr_paste_clipboard:
+        1:  289:TEST(x_incr_paste_clipboard)
+        -:  290:{
+        1:  291:	incrpaste(XInternAtom(xw.dpy, "CLIPBOARD", False), clippaste,
+        -:  292:			400 * 1024, 16 * 1024);
+        1:  293:}
+------------------
+t_reg_x_incr_paste_clipboard:
+        1:  289:TEST(x_incr_paste_clipboard)
+------------------
+        -:  294:
+        2:  295:TEST(x_incr_paste_chunk_sizes)
+        -:  296:{
+        -:  297:	/* st reads a property in pieces of BUFSIZ bytes */
+        1:  298:	static const size_t chunk[] = { 1, 3, BUFSIZ - 1, BUFSIZ, BUFSIZ + 1,
+        -:  299:	                                2 * BUFSIZ, 3 * BUFSIZ + 2 };
+        1:  300:	size_t i;
+        -:  301:
+        8:  302:	for (i = 0; i < LEN(chunk); i++)
+        7:  303:		incrpaste(XA_PRIMARY, selpaste,
+        7:  304:				chunk[i] < 10 ? 200 : 5 * BUFSIZ + 5, chunk[i]);
+        1:  305:}
+------------------
+x_incr_paste_chunk_sizes:
+        1:  295:TEST(x_incr_paste_chunk_sizes)
+        -:  296:{
+        -:  297:	/* st reads a property in pieces of BUFSIZ bytes */
+        1:  298:	static const size_t chunk[] = { 1, 3, BUFSIZ - 1, BUFSIZ, BUFSIZ + 1,
+        -:  299:	                                2 * BUFSIZ, 3 * BUFSIZ + 2 };
+        1:  300:	size_t i;
+        -:  301:
+        8:  302:	for (i = 0; i < LEN(chunk); i++)
+        7:  303:		incrpaste(XA_PRIMARY, selpaste,
+        7:  304:				chunk[i] < 10 ? 200 : 5 * BUFSIZ + 5, chunk[i]);
+        1:  305:}
+------------------
+t_reg_x_incr_paste_chunk_sizes:
+        1:  295:TEST(x_incr_paste_chunk_sizes)
+------------------
+        -:  306:
+        2:  307:TEST(x_incr_paste_is_bracketed_by_chunk)
+        -:  308:{
+        1:  309:	Peer p;
+        1:  310:	size_t len = 300 * 1024, chunk = 16 * 1024, i, n = 0;
+        1:  311:	char *data, *want, *typ;
+        -:  312:
+        1:  313:	if (!peeropen(&p))
+    #####:  314:		SKIP("no second connection to the X server");
+        1:  315:	clear();
+        1:  316:	gotreset();
+        1:  317:	test_feed("\033[?2004h");
+        1:  318:	data = pattern(len);
+        1:  319:	peerown(&p, XA_PRIMARY, data, len, chunk);
+        1:  320:	selpaste(NULL);
+        1:  321:	transfer(&p, INT_MAX);
+       1*:  322:	CHECK_INT(p.state, PEER_DONE);
+        -:  323:	/*
+        -:  324:	 * Every chunk has its brackets, and so has the empty one at the
+        -:  325:	 * end: none stays open if the owner never finishes (dee2850).
+        -:  326:	 */
+        1:  327:	want = xmalloc(len + 12 * (len / chunk + 2) + 1);
+       21:  328:	for (i = 0; i < len; i += chunk) {
+       19:  329:		typ = typed(data + i, MIN(chunk, len - i), "\033[200~", "\033[201~");
+       19:  330:		memcpy(want + n, typ, strlen(typ));
+       19:  331:		n += strlen(typ);
+       19:  332:		free(typ);
+        -:  333:	}
+        1:  334:	memcpy(want + n, "\033[200~\033[201~", 12);
+        1:  335:	n += 12;
+       1*:  336:	CHECK_MEM(got, ngot, want, n);
+        1:  337:	free(data);
+        1:  338:	free(want);
+        1:  339:	pasteend(&p);
+        -:  340:}
+------------------
+x_incr_paste_is_bracketed_by_chunk:
+        1:  307:TEST(x_incr_paste_is_bracketed_by_chunk)
+        -:  308:{
+        1:  309:	Peer p;
+        1:  310:	size_t len = 300 * 1024, chunk = 16 * 1024, i, n = 0;
+        1:  311:	char *data, *want, *typ;
+        -:  312:
+        1:  313:	if (!peeropen(&p))
+    #####:  314:		SKIP("no second connection to the X server");
+        1:  315:	clear();
+        1:  316:	gotreset();
+        1:  317:	test_feed("\033[?2004h");
+        1:  318:	data = pattern(len);
+        1:  319:	peerown(&p, XA_PRIMARY, data, len, chunk);
+        1:  320:	selpaste(NULL);
+        1:  321:	transfer(&p, INT_MAX);
+       1*:  322:	CHECK_INT(p.state, PEER_DONE);
+        -:  323:	/*
+        -:  324:	 * Every chunk has its brackets, and so has the empty one at the
+        -:  325:	 * end: none stays open if the owner never finishes (dee2850).
+        -:  326:	 */
+        1:  327:	want = xmalloc(len + 12 * (len / chunk + 2) + 1);
+       21:  328:	for (i = 0; i < len; i += chunk) {
+       19:  329:		typ = typed(data + i, MIN(chunk, len - i), "\033[200~", "\033[201~");
+       19:  330:		memcpy(want + n, typ, strlen(typ));
+       19:  331:		n += strlen(typ);
+       19:  332:		free(typ);
+        -:  333:	}
+        1:  334:	memcpy(want + n, "\033[200~\033[201~", 12);
+        1:  335:	n += 12;
+       1*:  336:	CHECK_MEM(got, ngot, want, n);
+        1:  337:	free(data);
+        1:  338:	free(want);
+        1:  339:	pasteend(&p);
+        -:  340:}
+------------------
+t_reg_x_incr_paste_is_bracketed_by_chunk:
+        1:  307:TEST(x_incr_paste_is_bracketed_by_chunk)
+------------------
+        -:  341:
+        -:  342:/* nothing to paste */
+        2:  343:TEST(x_refused_paste_writes_nothing)
+        -:  344:{
+        1:  345:	Atom clipboard = XInternAtom(xw.dpy, "CLIPBOARD", False);
+        1:  346:	Peer p;
+        1:  347:	int mode;
+        1:  348:	long mask;
+        -:  349:
+        1:  350:	if (!peeropen(&p))
+    #####:  351:		SKIP("no second connection to the X server");
+        1:  352:	clear();
+        1:  353:	gotreset();
+        1:  354:	test_feed("\033[?2004h");
+        1:  355:	mode = win.mode;
+        1:  356:	mask = xw.attrs.event_mask;
+        1:  357:	p.refuse = 1;
+        1:  358:	peerown(&p, XA_PRIMARY, "x", 1, 1);
+        1:  359:	selpaste(NULL);
+        1:  360:	transfer(&p, INT_MAX);
+       1*:  361:	CHECK_INT(p.state, PEER_REFUSED);
+        1:  362:	peerown(&p, clipboard, "x", 1, 1);
+        1:  363:	clippaste(NULL);
+        1:  364:	transfer(&p, INT_MAX);
+       1*:  365:	CHECK_INT(p.state, PEER_REFUSED);
+       1*:  366:	CHECK_STR(got, "");
+        -:  367:
+        -:  368:	/* the owner is gone: the X server refuses in its place */
+        1:  369:	peerclose(&p);
+       1*:  370:	CHECK(XGetSelectionOwner(xw.dpy, XA_PRIMARY) == None);
+        1:  371:	selpaste(NULL);
+        1:  372:	clippaste(NULL);
+        1:  373:	pump();
+        1:  374:	drain();
+       1*:  375:	CHECK_STR(got, "");
+       1*:  376:	CHECK_INT(win.mode, mode);
+       1*:  377:	CHECK_INT(xw.attrs.event_mask, mask);
+       1*:  378:	CHECK_INT(test_cursorx(), 0);
+        1:  379:	pasteend(&p);
+        -:  380:}
+------------------
+x_refused_paste_writes_nothing:
+        1:  343:TEST(x_refused_paste_writes_nothing)
+        -:  344:{
+        1:  345:	Atom clipboard = XInternAtom(xw.dpy, "CLIPBOARD", False);
+        1:  346:	Peer p;
+        1:  347:	int mode;
+        1:  348:	long mask;
+        -:  349:
+        1:  350:	if (!peeropen(&p))
+    #####:  351:		SKIP("no second connection to the X server");
+        1:  352:	clear();
+        1:  353:	gotreset();
+        1:  354:	test_feed("\033[?2004h");
+        1:  355:	mode = win.mode;
+        1:  356:	mask = xw.attrs.event_mask;
+        1:  357:	p.refuse = 1;
+        1:  358:	peerown(&p, XA_PRIMARY, "x", 1, 1);
+        1:  359:	selpaste(NULL);
+        1:  360:	transfer(&p, INT_MAX);
+       1*:  361:	CHECK_INT(p.state, PEER_REFUSED);
+        1:  362:	peerown(&p, clipboard, "x", 1, 1);
+        1:  363:	clippaste(NULL);
+        1:  364:	transfer(&p, INT_MAX);
+       1*:  365:	CHECK_INT(p.state, PEER_REFUSED);
+       1*:  366:	CHECK_STR(got, "");
+        -:  367:
+        -:  368:	/* the owner is gone: the X server refuses in its place */
+        1:  369:	peerclose(&p);
+       1*:  370:	CHECK(XGetSelectionOwner(xw.dpy, XA_PRIMARY) == None);
+        1:  371:	selpaste(NULL);
+        1:  372:	clippaste(NULL);
+        1:  373:	pump();
+        1:  374:	drain();
+       1*:  375:	CHECK_STR(got, "");
+       1*:  376:	CHECK_INT(win.mode, mode);
+       1*:  377:	CHECK_INT(xw.attrs.event_mask, mask);
+       1*:  378:	CHECK_INT(test_cursorx(), 0);
+        1:  379:	pasteend(&p);
+        -:  380:}
+------------------
+t_reg_x_refused_paste_writes_nothing:
+        1:  343:TEST(x_refused_paste_writes_nothing)
+------------------
+        -:  381:
+        -:  382:/* another client asks st for its selection */
+        -:  383:static int
+        6:  384:request(Peer *p, Atom sel, Atom target, Atom prop, XSelectionEvent *re)
+        -:  385:{
+        6:  386:	struct timespec ts = { 0, 1000 * 1000 };
+        6:  387:	XEvent ev;
+        6:  388:	int i;
+        -:  389:
+        6:  390:	XConvertSelection(p->dpy, sel, target, prop, p->win, CurrentTime);
+      12*:  391:	for (i = 0; i < 500; i++) {
+        6:  392:		XSync(p->dpy, False);
+        6:  393:		ststep(1000);
+        6:  394:		if (XCheckTypedEvent(p->dpy, SelectionNotify, &ev)) {
+        6:  395:			*re = ev.xselection;
+        6:  396:			return 1;
+        -:  397:		}
+    #####:  398:		nanosleep(&ts, NULL);
+        -:  399:	}
+    #####:  400:	T_FAIL("no answer to a selection request");
+    #####:  401:	return 0;
+        -:  402:}
+        -:  403:
+        -:  404:static void
+        6:  405:checkprop(Peer *p, Atom prop, Atom type, int format, const void *want, size_t n)
+        -:  406:{
+        6:  407:	Atom t;
+        6:  408:	int f;
+        6:  409:	ulong nitems, rem;
+        6:  410:	uchar *data = NULL;
+        -:  411:
+        6:  412:	XGetWindowProperty(p->dpy, p->win, prop, 0, 1024, True,
+        -:  413:			AnyPropertyType, &t, &f, &nitems, &rem, &data);
+       6*:  414:	CHECK_INT(t, type);
+       6*:  415:	CHECK_INT(f, format);
+       6*:  416:	CHECK_INT(rem, 0);
+       6*:  417:	CHECK_INT(nitems, n);
+        -:  418:	/* Xlib returns 32 bit items as longs */
+        6:  419:	if (data && t == type && f == format && nitems == n)
+       9*:  420:		CHECK(!memcmp(data, want, n * (f == 32 ? sizeof(long) : 1)));
+        6:  421:	if (data)
+        5:  422:		XFree(data);
+        6:  423:}
+        -:  424:
+        2:  425:TEST(x_selection_requests)
+        -:  426:{
+        1:  427:	static const char text[] = "gr\303\274n\nzwei", clip[] = "clip";
+        1:  428:	Atom utf8 = XInternAtom(xw.dpy, "UTF8_STRING", False);
+        1:  429:	Atom targets = XInternAtom(xw.dpy, "TARGETS", False);
+        1:  430:	Atom bogus = XInternAtom(xw.dpy, "ST_TEST_BOGUS", False);
+        1:  431:	Atom prop = XInternAtom(xw.dpy, "ST_TEST_REPLY", False);
+        1:  432:	Atom clipboard = XInternAtom(xw.dpy, "CLIPBOARD", False);
+        1:  433:	XSelectionEvent re;
+        1:  434:	Peer p;
+        -:  435:
+        1:  436:	if (!peeropen(&p))
+    #####:  437:		SKIP("no second connection to the X server");
+        1:  438:	clear();
+        1:  439:	gotreset();
+        1:  440:	xsetsel(xstrdup(clip));
+        1:  441:	clipcopy(NULL);
+        1:  442:	xsetsel(xstrdup(text));
+        -:  443:
+        1:  444:	if (request(&p, XA_PRIMARY, targets, prop, &re)) {
+       1*:  445:		CHECK_INT(re.property, prop);
+       1*:  446:		CHECK_INT(re.target, targets);
+       1*:  447:		CHECK_INT(re.selection, XA_PRIMARY);
+       1*:  448:		CHECK_INT(re.requestor, p.win);
+        1:  449:		checkprop(&p, prop, XA_ATOM, 32, &utf8, 1);
+        -:  450:	}
+        1:  451:	if (request(&p, XA_PRIMARY, utf8, prop, &re)) {
+       1*:  452:		CHECK_INT(re.property, prop);
+        1:  453:		checkprop(&p, prop, utf8, 8, text, sizeof(text) - 1);
+        -:  454:	}
+        1:  455:	if (request(&p, XA_PRIMARY, XA_STRING, prop, &re)) {
+       1*:  456:		CHECK_INT(re.property, prop);
+        1:  457:		checkprop(&p, prop, XA_STRING, 8, text, sizeof(text) - 1);
+        -:  458:	}
+        1:  459:	if (request(&p, clipboard, utf8, prop, &re)) {
+       1*:  460:		CHECK_INT(re.selection, clipboard);
+        1:  461:		checkprop(&p, prop, utf8, 8, clip, sizeof(clip) - 1);
+        -:  462:	}
+        -:  463:	/* old clients name no property: the target is used */
+        1:  464:	if (request(&p, XA_PRIMARY, utf8, None, &re)) {
+       1*:  465:		CHECK_INT(re.property, utf8);
+        1:  466:		checkprop(&p, utf8, utf8, 8, text, sizeof(text) - 1);
+        -:  467:	}
+        -:  468:	/* refused, and nothing is stored */
+        1:  469:	if (request(&p, XA_PRIMARY, bogus, prop, &re)) {
+       1*:  470:		CHECK_INT(re.property, None);
+       1*:  471:		CHECK_INT(re.target, bogus);
+        1:  472:		checkprop(&p, prop, None, 0, "", 0);
+        -:  473:	}
+       1*:  474:	CHECK_STR(got, "");
+        1:  475:	pasteend(&p);
+        -:  476:}
+------------------
+x_selection_requests:
+        1:  425:TEST(x_selection_requests)
+        -:  426:{
+        1:  427:	static const char text[] = "gr\303\274n\nzwei", clip[] = "clip";
+        1:  428:	Atom utf8 = XInternAtom(xw.dpy, "UTF8_STRING", False);
+        1:  429:	Atom targets = XInternAtom(xw.dpy, "TARGETS", False);
+        1:  430:	Atom bogus = XInternAtom(xw.dpy, "ST_TEST_BOGUS", False);
+        1:  431:	Atom prop = XInternAtom(xw.dpy, "ST_TEST_REPLY", False);
+        1:  432:	Atom clipboard = XInternAtom(xw.dpy, "CLIPBOARD", False);
+        1:  433:	XSelectionEvent re;
+        1:  434:	Peer p;
+        -:  435:
+        1:  436:	if (!peeropen(&p))
+    #####:  437:		SKIP("no second connection to the X server");
+        1:  438:	clear();
+        1:  439:	gotreset();
+        1:  440:	xsetsel(xstrdup(clip));
+        1:  441:	clipcopy(NULL);
+        1:  442:	xsetsel(xstrdup(text));
+        -:  443:
+        1:  444:	if (request(&p, XA_PRIMARY, targets, prop, &re)) {
+       1*:  445:		CHECK_INT(re.property, prop);
+       1*:  446:		CHECK_INT(re.target, targets);
+       1*:  447:		CHECK_INT(re.selection, XA_PRIMARY);
+       1*:  448:		CHECK_INT(re.requestor, p.win);
+        1:  449:		checkprop(&p, prop, XA_ATOM, 32, &utf8, 1);
+        -:  450:	}
+        1:  451:	if (request(&p, XA_PRIMARY, utf8, prop, &re)) {
+       1*:  452:		CHECK_INT(re.property, prop);
+        1:  453:		checkprop(&p, prop, utf8, 8, text, sizeof(text) - 1);
+        -:  454:	}
+        1:  455:	if (request(&p, XA_PRIMARY, XA_STRING, prop, &re)) {
+       1*:  456:		CHECK_INT(re.property, prop);
+        1:  457:		checkprop(&p, prop, XA_STRING, 8, text, sizeof(text) - 1);
+        -:  458:	}
+        1:  459:	if (request(&p, clipboard, utf8, prop, &re)) {
+       1*:  460:		CHECK_INT(re.selection, clipboard);
+        1:  461:		checkprop(&p, prop, utf8, 8, clip, sizeof(clip) - 1);
+        -:  462:	}
+        -:  463:	/* old clients name no property: the target is used */
+        1:  464:	if (request(&p, XA_PRIMARY, utf8, None, &re)) {
+       1*:  465:		CHECK_INT(re.property, utf8);
+        1:  466:		checkprop(&p, utf8, utf8, 8, text, sizeof(text) - 1);
+        -:  467:	}
+        -:  468:	/* refused, and nothing is stored */
+        1:  469:	if (request(&p, XA_PRIMARY, bogus, prop, &re)) {
+       1*:  470:		CHECK_INT(re.property, None);
+       1*:  471:		CHECK_INT(re.target, bogus);
+        1:  472:		checkprop(&p, prop, None, 0, "", 0);
+        -:  473:	}
+       1*:  474:	CHECK_STR(got, "");
+        1:  475:	pasteend(&p);
+        -:  476:}
+------------------
+t_reg_x_selection_requests:
+        1:  425:TEST(x_selection_requests)
+------------------
+        -:  477:
+        2:  478:TEST(x_selection_taken_by_another_client)
+        -:  479:{
+        1:  480:	XEvent e = { 0 };
+        1:  481:	Peer p;
+        1:  482:	char *s;
+        -:  483:
+        1:  484:	if (!peeropen(&p))
+    #####:  485:		SKIP("no second connection to the X server");
+        1:  486:	clear();
+        1:  487:	gotreset();
+        1:  488:	test_feed("hello world");
+        1:  489:	selstart(0, 0, 0);
+        1:  490:	selextend(4, 0, SEL_REGULAR, 0);
+        1:  491:	selextend(4, 0, SEL_REGULAR, 1);
+        1:  492:	xsetsel(getsel());
+       1*:  493:	CHECK(selected(2, 0));
+        -:  494:
+        -:  495:	/* st keeps the highlight: selclear_ is not in the handler table */
+        1:  496:	peerown(&p, XA_PRIMARY, "x", 1, 1);
+        1:  497:	pump();
+       1*:  498:	CHECK(handler[SelectionClear] == NULL);
+       1*:  499:	CHECK(selected(2, 0));
+        -:  500:
+        -:  501:	/* what it does for those who enable it */
+        1:  502:	e.type = SelectionClear;
+        1:  503:	selclear_(&e);
+       1*:  504:	CHECK(!selected(2, 0));
+        1:  505:	s = getsel();
+       1*:  506:	CHECK(s == NULL);
+        1:  507:	free(s);
+        -:  508:
+        -:  509:	/* too late to become the owner: the highlight goes */
+        1:  510:	selstart(0, 0, 0);
+        1:  511:	selextend(4, 0, SEL_REGULAR, 0);
+        1:  512:	selextend(4, 0, SEL_REGULAR, 1);
+       1*:  513:	CHECK(selected(2, 0));
+        1:  514:	setsel(getsel(), 1);
+       1*:  515:	CHECK(XGetSelectionOwner(xw.dpy, XA_PRIMARY) == p.win);
+       1*:  516:	CHECK(!selected(2, 0));
+        1:  517:	pasteend(&p);
+        -:  518:}
+------------------
+x_selection_taken_by_another_client:
+        1:  478:TEST(x_selection_taken_by_another_client)
+        -:  479:{
+        1:  480:	XEvent e = { 0 };
+        1:  481:	Peer p;
+        1:  482:	char *s;
+        -:  483:
+        1:  484:	if (!peeropen(&p))
+    #####:  485:		SKIP("no second connection to the X server");
+        1:  486:	clear();
+        1:  487:	gotreset();
+        1:  488:	test_feed("hello world");
+        1:  489:	selstart(0, 0, 0);
+        1:  490:	selextend(4, 0, SEL_REGULAR, 0);
+        1:  491:	selextend(4, 0, SEL_REGULAR, 1);
+        1:  492:	xsetsel(getsel());
+       1*:  493:	CHECK(selected(2, 0));
+        -:  494:
+        -:  495:	/* st keeps the highlight: selclear_ is not in the handler table */
+        1:  496:	peerown(&p, XA_PRIMARY, "x", 1, 1);
+        1:  497:	pump();
+       1*:  498:	CHECK(handler[SelectionClear] == NULL);
+       1*:  499:	CHECK(selected(2, 0));
+        -:  500:
+        -:  501:	/* what it does for those who enable it */
+        1:  502:	e.type = SelectionClear;
+        1:  503:	selclear_(&e);
+       1*:  504:	CHECK(!selected(2, 0));
+        1:  505:	s = getsel();
+       1*:  506:	CHECK(s == NULL);
+        1:  507:	free(s);
+        -:  508:
+        -:  509:	/* too late to become the owner: the highlight goes */
+        1:  510:	selstart(0, 0, 0);
+        1:  511:	selextend(4, 0, SEL_REGULAR, 0);
+        1:  512:	selextend(4, 0, SEL_REGULAR, 1);
+       1*:  513:	CHECK(selected(2, 0));
+        1:  514:	setsel(getsel(), 1);
+       1*:  515:	CHECK(XGetSelectionOwner(xw.dpy, XA_PRIMARY) == p.win);
+       1*:  516:	CHECK(!selected(2, 0));
+        1:  517:	pasteend(&p);
+        -:  518:}
+------------------
+t_reg_x_selection_taken_by_another_client:
+        1:  478:TEST(x_selection_taken_by_another_client)
+------------------
+        -:  519:
+        -:  520:/* bell and urgency */
+        -:  521:static int
+       13:  522:urgent(void)
+        -:  523:{
+       13:  524:	XWMHints *h = XGetWMHints(xw.dpy, xw.win);
+       13:  525:	int r;
+        -:  526:
+       13:  527:	if (!h)
+        -:  528:		return -1;
+       13:  529:	r = (h->flags & XUrgencyHint) != 0;
+        -:  530:	/* the other hints survive */
+      13*:  531:	CHECK(h->flags & InputHint);
+      13*:  532:	CHECK_INT(h->input, 1);
+       13:  533:	XFree(h);
+       13:  534:	return r;
+        -:  535:}
+        -:  536:
+        -:  537:static void
+        5:  538:setfocus(int type, int mode)
+        -:  539:{
+        5:  540:	XEvent e = { 0 };
+        -:  541:
+        5:  542:	e.xfocus.type = type;
+        5:  543:	e.xfocus.mode = mode;
+        5:  544:	focus(&e);
+        5:  545:}
+        -:  546:
+        2:  547:TEST(x_bell_sets_urgency)
+        -:  548:{
+        1:  549:	int volume = bellvolume;
+        -:  550:
+        1:  551:	clear();
+        1:  552:	setfocus(FocusOut, NotifyNormal);
+       1*:  553:	CHECK_INT(urgent(), 0);
+        1:  554:	test_feed("\a");
+       1*:  555:	CHECK_INT(urgent(), 1);
+        -:  556:	/* a grab, of a window manager's key for example, is no focus */
+        1:  557:	setfocus(FocusIn, NotifyGrab);
+       1*:  558:	CHECK(!(win.mode & MODE_FOCUSED));
+       1*:  559:	CHECK_INT(urgent(), 1);
+        1:  560:	setfocus(FocusIn, NotifyNormal);
+       1*:  561:	CHECK(win.mode & MODE_FOCUSED);
+       1*:  562:	CHECK_INT(urgent(), 0);
+        -:  563:	/* who looks at the window needs no hint */
+        1:  564:	test_feed("\a");
+       1*:  565:	CHECK_INT(urgent(), 0);
+        1:  566:	setfocus(FocusOut, NotifyNormal);
+       1*:  567:	CHECK_INT(urgent(), 0);
+        -:  568:	/* the BEL that ends a title is no bell */
+        1:  569:	test_feed("\033]0;st test\a");
+       1*:  570:	CHECK_INT(urgent(), 0);
+        -:  571:
+        -:  572:	/* with sound */
+        1:  573:	bellvolume = 1;
+        1:  574:	test_feed("\a");
+        1:  575:	bellvolume = volume;
+       1*:  576:	CHECK_INT(urgent(), 1);
+        1:  577:	xseturgency(0);
+       1*:  578:	CHECK_INT(urgent(), 0);
+        1:  579:	XSync(xw.dpy, False);
+       1*:  580:	CHECK_INT(nxerror, 0);
+        1:  581:}
+------------------
+x_bell_sets_urgency:
+        1:  547:TEST(x_bell_sets_urgency)
+        -:  548:{
+        1:  549:	int volume = bellvolume;
+        -:  550:
+        1:  551:	clear();
+        1:  552:	setfocus(FocusOut, NotifyNormal);
+       1*:  553:	CHECK_INT(urgent(), 0);
+        1:  554:	test_feed("\a");
+       1*:  555:	CHECK_INT(urgent(), 1);
+        -:  556:	/* a grab, of a window manager's key for example, is no focus */
+        1:  557:	setfocus(FocusIn, NotifyGrab);
+       1*:  558:	CHECK(!(win.mode & MODE_FOCUSED));
+       1*:  559:	CHECK_INT(urgent(), 1);
+        1:  560:	setfocus(FocusIn, NotifyNormal);
+       1*:  561:	CHECK(win.mode & MODE_FOCUSED);
+       1*:  562:	CHECK_INT(urgent(), 0);
+        -:  563:	/* who looks at the window needs no hint */
+        1:  564:	test_feed("\a");
+       1*:  565:	CHECK_INT(urgent(), 0);
+        1:  566:	setfocus(FocusOut, NotifyNormal);
+       1*:  567:	CHECK_INT(urgent(), 0);
+        -:  568:	/* the BEL that ends a title is no bell */
+        1:  569:	test_feed("\033]0;st test\a");
+       1*:  570:	CHECK_INT(urgent(), 0);
+        -:  571:
+        -:  572:	/* with sound */
+        1:  573:	bellvolume = 1;
+        1:  574:	test_feed("\a");
+        1:  575:	bellvolume = volume;
+       1*:  576:	CHECK_INT(urgent(), 1);
+        1:  577:	xseturgency(0);
+       1*:  578:	CHECK_INT(urgent(), 0);
+        1:  579:	XSync(xw.dpy, False);
+       1*:  580:	CHECK_INT(nxerror, 0);
+        1:  581:}
+------------------
+t_reg_x_bell_sets_urgency:
+        1:  547:TEST(x_bell_sets_urgency)
+------------------
+        -:  582:
+        -:  583:/* XEMBED */
+        -:  584:static void
+        5:  585:xembed(Peer *p, long msg, int format)
+        -:  586:{
+        5:  587:	XEvent e = { 0 };
+        -:  588:
+        5:  589:	e.xclient.type = ClientMessage;
+        5:  590:	e.xclient.window = xw.win;
+        5:  591:	e.xclient.message_type = xw.xembed;
+        5:  592:	e.xclient.format = format;
+        5:  593:	if (format == 32) {
+        4:  594:		e.xclient.data.l[0] = CurrentTime;
+        4:  595:		e.xclient.data.l[1] = msg;
+        -:  596:	}
+        5:  597:	XSendEvent(p->dpy, xw.win, False, NoEventMask, &e);
+        5:  598:	XSync(p->dpy, False);
+        5:  599:	ststep(1000);
+        5:  600:}
+        -:  601:
+        2:  602:TEST(x_xembed_focus)
+        -:  603:{
+        1:  604:	Peer p;
+        -:  605:
+        1:  606:	if (!peeropen(&p))
+    #####:  607:		SKIP("no second connection to the X server");
+        1:  608:	clear();
+        1:  609:	ststep(1000);
+        1:  610:	setfocus(FocusOut, NotifyNormal);
+        1:  611:	test_feed("\a");
+       1*:  612:	CHECK_INT(urgent(), 1);
+        -:  613:	/* other messages, and a wrong format, change nothing */
+        1:  614:	xembed(&p, 0, 32);
+        1:  615:	xembed(&p, 0, 8);
+       1*:  616:	CHECK(!(win.mode & MODE_FOCUSED));
+       1*:  617:	CHECK_INT(urgent(), 1);
+        1:  618:	xembed(&p, XEMBED_FOCUS_IN, 32);
+       1*:  619:	CHECK(win.mode & MODE_FOCUSED);
+       1*:  620:	CHECK_INT(urgent(), 0);
+        1:  621:	xembed(&p, 0, 32);
+       1*:  622:	CHECK(win.mode & MODE_FOCUSED);
+        1:  623:	xembed(&p, XEMBED_FOCUS_OUT, 32);
+       1*:  624:	CHECK(!(win.mode & MODE_FOCUSED));
+       1*:  625:	CHECK_INT(urgent(), 0);
+        1:  626:	peerclose(&p);
+       1*:  627:	CHECK_INT(nxerror, 0);
+        -:  628:}
+------------------
+x_xembed_focus:
+        1:  602:TEST(x_xembed_focus)
+        -:  603:{
+        1:  604:	Peer p;
+        -:  605:
+        1:  606:	if (!peeropen(&p))
+    #####:  607:		SKIP("no second connection to the X server");
+        1:  608:	clear();
+        1:  609:	ststep(1000);
+        1:  610:	setfocus(FocusOut, NotifyNormal);
+        1:  611:	test_feed("\a");
+       1*:  612:	CHECK_INT(urgent(), 1);
+        -:  613:	/* other messages, and a wrong format, change nothing */
+        1:  614:	xembed(&p, 0, 32);
+        1:  615:	xembed(&p, 0, 8);
+       1*:  616:	CHECK(!(win.mode & MODE_FOCUSED));
+       1*:  617:	CHECK_INT(urgent(), 1);
+        1:  618:	xembed(&p, XEMBED_FOCUS_IN, 32);
+       1*:  619:	CHECK(win.mode & MODE_FOCUSED);
+       1*:  620:	CHECK_INT(urgent(), 0);
+        1:  621:	xembed(&p, 0, 32);
+       1*:  622:	CHECK(win.mode & MODE_FOCUSED);
+        1:  623:	xembed(&p, XEMBED_FOCUS_OUT, 32);
+       1*:  624:	CHECK(!(win.mode & MODE_FOCUSED));
+       1*:  625:	CHECK_INT(urgent(), 0);
+        1:  626:	peerclose(&p);
+       1*:  627:	CHECK_INT(nxerror, 0);
+        -:  628:}
+------------------
+t_reg_x_xembed_focus:
+        1:  602:TEST(x_xembed_focus)
+------------------
+        -:  629:
+        -:  630:/* window geometry, visibility and events */
+        2:  631:TEST(x_geometry_gravity)
+        -:  632:{
+       1*:  633:	CHECK_INT(xgeommasktogravity(0), NorthWestGravity);
+       1*:  634:	CHECK_INT(xgeommasktogravity(XNegative), NorthEastGravity);
+       1*:  635:	CHECK_INT(xgeommasktogravity(YNegative), SouthWestGravity);
+       1*:  636:	CHECK_INT(xgeommasktogravity(XNegative | YNegative), SouthEastGravity);
+        -:  637:	/* the other bits of the mask do not matter */
+       1*:  638:	CHECK_INT(xgeommasktogravity(XValue | YValue | WidthValue | HeightValue),
+        -:  639:			NorthWestGravity);
+       1*:  640:	CHECK_INT(xgeommasktogravity(XValue | YValue | XNegative),
+        -:  641:			NorthEastGravity);
+        1:  642:}
+------------------
+x_geometry_gravity:
+        1:  631:TEST(x_geometry_gravity)
+        -:  632:{
+       1*:  633:	CHECK_INT(xgeommasktogravity(0), NorthWestGravity);
+       1*:  634:	CHECK_INT(xgeommasktogravity(XNegative), NorthEastGravity);
+       1*:  635:	CHECK_INT(xgeommasktogravity(YNegative), SouthWestGravity);
+       1*:  636:	CHECK_INT(xgeommasktogravity(XNegative | YNegative), SouthEastGravity);
+        -:  637:	/* the other bits of the mask do not matter */
+       1*:  638:	CHECK_INT(xgeommasktogravity(XValue | YValue | WidthValue | HeightValue),
+        -:  639:			NorthWestGravity);
+       1*:  640:	CHECK_INT(xgeommasktogravity(XValue | YValue | XNegative),
+        -:  641:			NorthEastGravity);
+        1:  642:}
+------------------
+t_reg_x_geometry_gravity:
+        1:  631:TEST(x_geometry_gravity)
+------------------
+        -:  643:
+        2:  644:TEST(x_draws_only_when_visible)
+        -:  645:{
+        1:  646:	XEvent e = { 0 };
+        -:  647:
+        1:  648:	clear();
+        1:  649:	test_draw();
+       1*:  650:	CHECK_INT(pixel(0, 0, 1, 1), colpixel(defaultbg));
+        -:  651:
+        1:  652:	e.type = VisibilityNotify;
+        1:  653:	e.xvisibility.state = VisibilityFullyObscured;
+        1:  654:	visibility(&e);
+       1*:  655:	CHECK(!(win.mode & MODE_VISIBLE));
+        1:  656:	test_feed("\033[41m \033[0m");
+        1:  657:	e.type = Expose;
+        1:  658:	expose(&e);
+       1*:  659:	CHECK_INT(pixel(0, 0, 1, 1), colpixel(defaultbg));
+        -:  660:
+        1:  661:	e.type = VisibilityNotify;
+        1:  662:	e.xvisibility.state = VisibilityPartiallyObscured;
+        1:  663:	visibility(&e);
+       1*:  664:	CHECK(win.mode & MODE_VISIBLE);
+        1:  665:	e.type = Expose;
+        1:  666:	expose(&e);
+       1*:  667:	CHECK_INT(pixel(0, 0, 1, 1), colpixel(1));
+        -:  668:
+        1:  669:	e.type = UnmapNotify;
+        1:  670:	unmap(&e);
+       1*:  671:	CHECK(!(win.mode & MODE_VISIBLE));
+        1:  672:	e.type = VisibilityNotify;
+        1:  673:	e.xvisibility.state = VisibilityUnobscured;
+        1:  674:	visibility(&e);
+       1*:  675:	CHECK(win.mode & MODE_VISIBLE);
+        1:  676:	clear();
+        1:  677:	test_draw();
+       1*:  678:	CHECK_INT(nxerror, 0);
+        1:  679:}
+------------------
+x_draws_only_when_visible:
+        1:  644:TEST(x_draws_only_when_visible)
+        -:  645:{
+        1:  646:	XEvent e = { 0 };
+        -:  647:
+        1:  648:	clear();
+        1:  649:	test_draw();
+       1*:  650:	CHECK_INT(pixel(0, 0, 1, 1), colpixel(defaultbg));
+        -:  651:
+        1:  652:	e.type = VisibilityNotify;
+        1:  653:	e.xvisibility.state = VisibilityFullyObscured;
+        1:  654:	visibility(&e);
+       1*:  655:	CHECK(!(win.mode & MODE_VISIBLE));
+        1:  656:	test_feed("\033[41m \033[0m");
+        1:  657:	e.type = Expose;
+        1:  658:	expose(&e);
+       1*:  659:	CHECK_INT(pixel(0, 0, 1, 1), colpixel(defaultbg));
+        -:  660:
+        1:  661:	e.type = VisibilityNotify;
+        1:  662:	e.xvisibility.state = VisibilityPartiallyObscured;
+        1:  663:	visibility(&e);
+       1*:  664:	CHECK(win.mode & MODE_VISIBLE);
+        1:  665:	e.type = Expose;
+        1:  666:	expose(&e);
+       1*:  667:	CHECK_INT(pixel(0, 0, 1, 1), colpixel(1));
+        -:  668:
+        1:  669:	e.type = UnmapNotify;
+        1:  670:	unmap(&e);
+       1*:  671:	CHECK(!(win.mode & MODE_VISIBLE));
+        1:  672:	e.type = VisibilityNotify;
+        1:  673:	e.xvisibility.state = VisibilityUnobscured;
+        1:  674:	visibility(&e);
+       1*:  675:	CHECK(win.mode & MODE_VISIBLE);
+        1:  676:	clear();
+        1:  677:	test_draw();
+       1*:  678:	CHECK_INT(nxerror, 0);
+        1:  679:}
+------------------
+t_reg_x_draws_only_when_visible:
+        1:  644:TEST(x_draws_only_when_visible)
+------------------
+        -:  680:
+        2:  681:TEST(x_unmap_and_map)
+        -:  682:{
+        1:  683:	clear();
+        1:  684:	pump();
+        1:  685:	XUnmapWindow(xw.dpy, xw.win);
+        1:  686:	pump();
+       1*:  687:	CHECK(!(win.mode & MODE_VISIBLE));
+        1:  688:	test_feed("\033[42m \033[0m");
+        1:  689:	test_draw();
+       1*:  690:	CHECK_INT(pixel(0, 0, 1, 1), colpixel(defaultbg));
+        -:  691:	/* the events of the X server make st draw again */
+        1:  692:	XMapWindow(xw.dpy, xw.win);
+        1:  693:	pump();
+       1*:  694:	CHECK(win.mode & MODE_VISIBLE);
+       1*:  695:	CHECK_INT(pixel(0, 0, 1, 1), colpixel(2));
+        1:  696:	win.mode |= MODE_VISIBLE;
+        1:  697:	clear();
+        1:  698:	test_draw();
+       1*:  699:	CHECK_INT(nxerror, 0);
+        1:  700:}
+------------------
+x_unmap_and_map:
+        1:  681:TEST(x_unmap_and_map)
+        -:  682:{
+        1:  683:	clear();
+        1:  684:	pump();
+        1:  685:	XUnmapWindow(xw.dpy, xw.win);
+        1:  686:	pump();
+       1*:  687:	CHECK(!(win.mode & MODE_VISIBLE));
+        1:  688:	test_feed("\033[42m \033[0m");
+        1:  689:	test_draw();
+       1*:  690:	CHECK_INT(pixel(0, 0, 1, 1), colpixel(defaultbg));
+        -:  691:	/* the events of the X server make st draw again */
+        1:  692:	XMapWindow(xw.dpy, xw.win);
+        1:  693:	pump();
+       1*:  694:	CHECK(win.mode & MODE_VISIBLE);
+       1*:  695:	CHECK_INT(pixel(0, 0, 1, 1), colpixel(2));
+        1:  696:	win.mode |= MODE_VISIBLE;
+        1:  697:	clear();
+        1:  698:	test_draw();
+       1*:  699:	CHECK_INT(nxerror, 0);
+        1:  700:}
+------------------
+t_reg_x_unmap_and_map:
+        1:  681:TEST(x_unmap_and_map)
+------------------
+        -:  701:
+        -:  702:static long
+        4:  703:eventmask(void)
+        -:  704:{
+        4:  705:	XWindowAttributes a;
+        -:  706:
+        4:  707:	if (!XGetWindowAttributes(xw.dpy, xw.win, &a))
+        -:  708:		return -1;
+        4:  709:	return a.your_event_mask;
+        -:  710:}
+        -:  711:
+        2:  712:TEST(x_pointer_motion_only_on_request)
+        -:  713:{
+        1:  714:	long mask;
+        -:  715:
+        1:  716:	clear();
+        1:  717:	mask = eventmask();
+       1*:  718:	CHECK(!(mask & PointerMotionMask));
+        1:  719:	test_feed("\033[?1003h");
+       1*:  720:	CHECK_INT(eventmask(), mask | PointerMotionMask);
+        1:  721:	test_feed("\033[?1003l");
+       1*:  722:	CHECK_INT(eventmask(), mask);
+        -:  723:	/* the other mouse modes do without */
+        1:  724:	test_feed("\033[?1002h");
+       1*:  725:	CHECK_INT(eventmask(), mask);
+        1:  726:	test_feed("\033[?1002l");
+        1:  727:}
+------------------
+x_pointer_motion_only_on_request:
+        1:  712:TEST(x_pointer_motion_only_on_request)
+        -:  713:{
+        1:  714:	long mask;
+        -:  715:
+        1:  716:	clear();
+        1:  717:	mask = eventmask();
+       1*:  718:	CHECK(!(mask & PointerMotionMask));
+        1:  719:	test_feed("\033[?1003h");
+       1*:  720:	CHECK_INT(eventmask(), mask | PointerMotionMask);
+        1:  721:	test_feed("\033[?1003l");
+       1*:  722:	CHECK_INT(eventmask(), mask);
+        -:  723:	/* the other mouse modes do without */
+        1:  724:	test_feed("\033[?1002h");
+       1*:  725:	CHECK_INT(eventmask(), mask);
+        1:  726:	test_feed("\033[?1002l");
+        1:  727:}
+------------------
+t_reg_x_pointer_motion_only_on_request:
+        1:  712:TEST(x_pointer_motion_only_on_request)
+------------------
+        -:  728:
+        2:  729:TEST(x_input_method_follows_cursor)
+        -:  730:{
+        1:  731:	if (!xw.ime.xic)
+    #####:  732:		SKIP("no input method");
+        1:  733:	clear();
+        1:  734:	test_feed("\033[4;6H");
+        1:  735:	test_draw();
+       1*:  736:	CHECK_INT(xw.ime.spot.x, borderpx + 5 * win.cw);
+       1*:  737:	CHECK_INT(xw.ime.spot.y, borderpx + 4 * win.ch);
+        1:  738:	clear();
+        1:  739:	test_draw();
+       1*:  740:	CHECK_INT(xw.ime.spot.x, borderpx);
+       1*:  741:	CHECK_INT(xw.ime.spot.y, borderpx + win.ch);
+       1*:  742:	CHECK_INT(nxerror, 0);
+        -:  743:}
+------------------
+x_input_method_follows_cursor:
+        1:  729:TEST(x_input_method_follows_cursor)
+        -:  730:{
+        1:  731:	if (!xw.ime.xic)
+    #####:  732:		SKIP("no input method");
+        1:  733:	clear();
+        1:  734:	test_feed("\033[4;6H");
+        1:  735:	test_draw();
+       1*:  736:	CHECK_INT(xw.ime.spot.x, borderpx + 5 * win.cw);
+       1*:  737:	CHECK_INT(xw.ime.spot.y, borderpx + 4 * win.ch);
+        1:  738:	clear();
+        1:  739:	test_draw();
+       1*:  740:	CHECK_INT(xw.ime.spot.x, borderpx);
+       1*:  741:	CHECK_INT(xw.ime.spot.y, borderpx + win.ch);
+       1*:  742:	CHECK_INT(nxerror, 0);
+        -:  743:}
+------------------
+t_reg_x_input_method_follows_cursor:
+        1:  729:TEST(x_input_method_follows_cursor)
+------------------
+        -:  744:/*
+        -:  745: * Broken transfers: st goes on listening for the next piece of one that
+        -:  746: * never ends, and so sees the property of the next paste twice.
+        -:  747: */
+        -:  748:
+        -:  749:/* the owner dies after three chunks, a new one takes over */
+        -:  750:static int
+        3:  751:brokenpaste(Peer *p, const char *data, size_t len, size_t chunk)
+        -:  752:{
+        3:  753:	if (!peeropen(p))
+        -:  754:		return 0;
+        3:  755:	clear();
+        3:  756:	gotreset();
+        3:  757:	peerown(p, XA_PRIMARY, data, len, chunk);
+        3:  758:	selpaste(NULL);
+        3:  759:	transfer(p, 3);
+       3*:  760:	CHECK_INT(p->nchunks, 3);
+        3:  761:	peerclose(p);
+        3:  762:	ststep(1000);
+        3:  763:	return 1;
+        -:  764:}
+        -:  765:
+        2:  766:TEST(x_incr_paste_owner_disappears)
+        -:  767:{
+        1:  768:	Peer p;
+        1:  769:	size_t chunk = 1000;
+        1:  770:	char *data = pattern(10 * chunk);
+        1:  771:	char *want = typed(data, 3 * chunk, "", "");
+        -:  772:
+        1:  773:	if (!brokenpaste(&p, data, 10 * chunk, chunk))
+    #####:  774:		SKIP("no second connection to the X server");
+        -:  775:	/* what arrived was typed, once */
+       1*:  776:	CHECK_MEM(got, ngot, want, 3 * chunk);
+        -:  777:
+        -:  778:	/* the next paste works */
+        1:  779:	gotreset();
+        1:  780:	xsetsel(xstrdup("next\n"));
+        1:  781:	selpaste(NULL);
+        1:  782:	pump();
+        1:  783:	drain();
+       1*:  784:	CHECK_STR(got, "next\r");
+        1:  785:	free(data);
+        1:  786:	free(want);
+        1:  787:	pasteend(&p);
+        -:  788:}
+------------------
+x_incr_paste_owner_disappears:
+        1:  766:TEST(x_incr_paste_owner_disappears)
+        -:  767:{
+        1:  768:	Peer p;
+        1:  769:	size_t chunk = 1000;
+        1:  770:	char *data = pattern(10 * chunk);
+        1:  771:	char *want = typed(data, 3 * chunk, "", "");
+        -:  772:
+        1:  773:	if (!brokenpaste(&p, data, 10 * chunk, chunk))
+    #####:  774:		SKIP("no second connection to the X server");
+        -:  775:	/* what arrived was typed, once */
+       1*:  776:	CHECK_MEM(got, ngot, want, 3 * chunk);
+        -:  777:
+        -:  778:	/* the next paste works */
+        1:  779:	gotreset();
+        1:  780:	xsetsel(xstrdup("next\n"));
+        1:  781:	selpaste(NULL);
+        1:  782:	pump();
+        1:  783:	drain();
+       1*:  784:	CHECK_STR(got, "next\r");
+        1:  785:	free(data);
+        1:  786:	free(want);
+        1:  787:	pasteend(&p);
+        -:  788:}
+------------------
+t_reg_x_incr_paste_owner_disappears:
+        1:  766:TEST(x_incr_paste_owner_disappears)
+------------------
+        -:  789:
+        2:  790:TEST(x_bracketed_paste_after_broken_transfer)
+        -:  791:{
+        1:  792:	Peer p;
+        1:  793:	char *data = pattern(10000);
+        -:  794:
+        1:  795:	if (!brokenpaste(&p, data, 10000, 1000))
+    #####:  796:		SKIP("no second connection to the X server");
+        1:  797:	gotreset();
+        1:  798:	test_feed("\033[?2004h");
+        1:  799:	xsetsel(xstrdup("next"));
+        1:  800:	selpaste(NULL);
+        1:  801:	pump();
+        1:  802:	drain();
+       1*:  803:	CHECK_STR(got, "\033[200~next\033[201~");
+        1:  804:	free(data);
+        1:  805:	pasteend(&p);
+        -:  806:}
+------------------
+x_bracketed_paste_after_broken_transfer:
+        1:  790:TEST(x_bracketed_paste_after_broken_transfer)
+        -:  791:{
+        1:  792:	Peer p;
+        1:  793:	char *data = pattern(10000);
+        -:  794:
+        1:  795:	if (!brokenpaste(&p, data, 10000, 1000))
+    #####:  796:		SKIP("no second connection to the X server");
+        1:  797:	gotreset();
+        1:  798:	test_feed("\033[?2004h");
+        1:  799:	xsetsel(xstrdup("next"));
+        1:  800:	selpaste(NULL);
+        1:  801:	pump();
+        1:  802:	drain();
+       1*:  803:	CHECK_STR(got, "\033[200~next\033[201~");
+        1:  804:	free(data);
+        1:  805:	pasteend(&p);
+        -:  806:}
+------------------
+t_reg_x_bracketed_paste_after_broken_transfer:
+        1:  790:TEST(x_bracketed_paste_after_broken_transfer)
+------------------
+        -:  807:
+        2:  808:TEST(x_incr_paste_after_broken_transfer)
+        -:  809:{
+        1:  810:	Peer p;
+        1:  811:	size_t len = 10000, chunk = 1000;
+        1:  812:	char *data = pattern(len);
+        1:  813:	char *want = typed(data, len, "", "");
+        1:  814:	int i;
+        -:  815:
+        1:  816:	if (!brokenpaste(&p, data, len, chunk))
+    #####:  817:		SKIP("no second connection to the X server");
+        1:  818:	gotreset();
+        1:  819:	if (!peeropen(&p))
+    #####:  820:		SKIP("no second connection to the X server");
+        1:  821:	peerown(&p, XA_PRIMARY, data, len, chunk);
+        1:  822:	selpaste(NULL);
+        -:  823:	/*
+        -:  824:	 * An owner that is quick to answer the first event st handles, as
+        -:  825:	 * one in another process can be.
+        -:  826:	 */
+        3:  827:	for (i = 0; i < 100 && p.state == PEER_IDLE; i++) {
+        1:  828:		XSync(xw.dpy, False);
+        1:  829:		peerstep(&p);
+        -:  830:	}
+        1:  831:	ststep(1);
+        1:  832:	peerstep(&p);
+        1:  833:	transfer(&p, INT_MAX);
+       1*:  834:	CHECK_INT(p.state, PEER_DONE);
+       1*:  835:	CHECK_MEM(got, ngot, want, len);
+        1:  836:	free(data);
+        1:  837:	free(want);
+        1:  838:	pasteend(&p);
+        -:  839:}

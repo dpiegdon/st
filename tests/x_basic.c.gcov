@@ -1,0 +1,985 @@
+        -:    0:Source:x_basic.c
+        -:    0:Graph:build/x_test-x_test.gcno
+        -:    0:Data:build/x_test-x_test.gcda
+        -:    0:Runs:1
+        -:    1:/* See LICENSE file for copyright and license details. */
+        -:    2:/*
+        -:    3: * Basic coverage of the window side: colors down to the pixels, keys,
+        -:    4: * mouse, clipboard, zoom and resize. Included by x_test.c.
+        -:    5: */
+        -:    6:
+        -:    7:/* color of a pixel of the cell, as 0xRRGGBB */
+        -:    8:static ulong
+       21:    9:pixel(int col, int row, int dx, int dy)
+        -:   10:{
+       21:   11:	XImage *img;
+       21:   12:	ulong p;
+        -:   13:
+       42:   14:	img = XGetImage(xw.dpy, xw.buf, borderpx + col * win.cw + dx,
+       21:   15:			borderpx + row * win.ch + dy, 1, 1, AllPlanes, ZPixmap);
+       21:   16:	if (!img)
+        -:   17:		return ~0UL;
+       21:   18:	p = XGetPixel(img, 0, 0) & 0xffffff;
+       21:   19:	XDestroyImage(img);
+       21:   20:	return p;
+        -:   21:}
+        -:   22:
+        -:   23:static ulong
+       18:   24:colpixel(int idx)
+        -:   25:{
+       18:   26:	return dc.col[idx].pixel & 0xffffff;
+        -:   27:}
+        -:   28:
+        -:   29:/* let st handle the X events that are waiting, for a short while */
+        -:   30:static void
+       11:   31:pump(void)
+        -:   32:{
+       11:   33:	struct timespec ts = { 0, 5 * 1000 * 1000 };
+       11:   34:	XEvent ev;
+       11:   35:	int i;
+        -:   36:
+      451:   37:	for (i = 0; i < 40; i++) {
+      440:   38:		XSync(xw.dpy, False);
+      462:   39:		while (XPending(xw.dpy)) {
+       22:   40:			XNextEvent(xw.dpy, &ev);
+      22*:   41:			if (XFilterEvent(&ev, None))
+    #####:   42:				continue;
+       22:   43:			if (handler[ev.type])
+       19:   44:				(handler[ev.type])(&ev);
+        -:   45:		}
+      440:   46:		nanosleep(&ts, NULL);
+        -:   47:	}
+       11:   48:}
+        -:   49:
+        -:   50:static void
+       12:   51:press(KeySym sym, uint state)
+        -:   52:{
+       12:   53:	XEvent e = { 0 };
+        -:   54:
+       12:   55:	e.xkey.type = KeyPress;
+       12:   56:	e.xkey.display = xw.dpy;
+       12:   57:	e.xkey.window = xw.win;
+       12:   58:	e.xkey.root = XRootWindow(xw.dpy, xw.scr);
+       12:   59:	e.xkey.same_screen = True;
+       12:   60:	e.xkey.keycode = XKeysymToKeycode(xw.dpy, sym);
+       12:   61:	e.xkey.state = state;
+       12:   62:	kpress(&e);
+       12:   63:}
+        -:   64:
+        -:   65:static void
+       30:   66:button(int type, int btn, int col, int row, uint state)
+        -:   67:{
+       30:   68:	XEvent e = { 0 };
+        -:   69:
+       30:   70:	e.xbutton.type = type;
+       30:   71:	e.xbutton.display = xw.dpy;
+       30:   72:	e.xbutton.window = xw.win;
+       30:   73:	e.xbutton.button = btn;
+       30:   74:	e.xbutton.state = state;
+       30:   75:	e.xbutton.x = borderpx + col * win.cw + 1;
+       30:   76:	e.xbutton.y = borderpx + row * win.ch + 1;
+       30:   77:	if (type == ButtonPress)
+       13:   78:		bpress(&e);
+       17:   79:	else if (type == ButtonRelease)
+       11:   80:		brelease(&e);
+        -:   81:	else
+        6:   82:		bmotion(&e);
+       30:   83:}
+        -:   84:
+        -:   85:/* colors */
+        2:   86:TEST(x_24bit_colors_reach_the_screen)
+        -:   87:{
+        1:   88:	if (DefaultDepth(xw.dpy, xw.scr) < 24)
+    #####:   89:		SKIP("the X server has less than 24 bit colors");
+        1:   90:	clear();
+        1:   91:	test_feed("\033[48;2;10;20;30m  \033[0m ");
+        1:   92:	test_feed("\033[7;38;2;200;100;50m  \033[0m ");
+        1:   93:	test_feed("\033[48:2::1:2:3m  \033[0m");
+        1:   94:	test_draw();
+       1*:   95:	CHECK_INT(pixel(0, 0, 1, 1), 0x0a141e);
+       1*:   96:	CHECK_INT(pixel(1, 0, win.cw - 1, win.ch - 1), 0x0a141e);
+       1*:   97:	CHECK_INT(pixel(3, 0, 1, 1), 0xc86432);
+       1*:   98:	CHECK_INT(pixel(6, 0, 1, 1), 0x010203);
+       1*:   99:	CHECK_INT(pixel(2, 0, 1, 1), colpixel(defaultbg));
+       1*:  100:	CHECK_INT(nxerror, 0);
+        -:  101:}
+------------------
+x_24bit_colors_reach_the_screen:
+        1:   86:TEST(x_24bit_colors_reach_the_screen)
+        -:   87:{
+        1:   88:	if (DefaultDepth(xw.dpy, xw.scr) < 24)
+    #####:   89:		SKIP("the X server has less than 24 bit colors");
+        1:   90:	clear();
+        1:   91:	test_feed("\033[48;2;10;20;30m  \033[0m ");
+        1:   92:	test_feed("\033[7;38;2;200;100;50m  \033[0m ");
+        1:   93:	test_feed("\033[48:2::1:2:3m  \033[0m");
+        1:   94:	test_draw();
+       1*:   95:	CHECK_INT(pixel(0, 0, 1, 1), 0x0a141e);
+       1*:   96:	CHECK_INT(pixel(1, 0, win.cw - 1, win.ch - 1), 0x0a141e);
+       1*:   97:	CHECK_INT(pixel(3, 0, 1, 1), 0xc86432);
+       1*:   98:	CHECK_INT(pixel(6, 0, 1, 1), 0x010203);
+       1*:   99:	CHECK_INT(pixel(2, 0, 1, 1), colpixel(defaultbg));
+       1*:  100:	CHECK_INT(nxerror, 0);
+        -:  101:}
+------------------
+t_reg_x_24bit_colors_reach_the_screen:
+        1:   86:TEST(x_24bit_colors_reach_the_screen)
+------------------
+        -:  102:
+        2:  103:TEST(x_palette_colors_reach_the_screen)
+        -:  104:{
+        1:  105:	clear();
+        1:  106:	test_feed("\033[41m \033[48;5;196m \033[104m \033[7;32m \033[0m");
+        1:  107:	test_draw();
+       1*:  108:	CHECK_INT(pixel(0, 0, 1, 1), colpixel(1));
+       1*:  109:	CHECK_INT(pixel(1, 0, 1, 1), colpixel(196));
+       1*:  110:	CHECK_INT(pixel(2, 0, 1, 1), colpixel(12));
+       1*:  111:	CHECK_INT(pixel(3, 0, 1, 1), colpixel(2));
+       1*:  112:	CHECK(colpixel(1) != colpixel(defaultbg));
+        1:  113:}
+------------------
+x_palette_colors_reach_the_screen:
+        1:  103:TEST(x_palette_colors_reach_the_screen)
+        -:  104:{
+        1:  105:	clear();
+        1:  106:	test_feed("\033[41m \033[48;5;196m \033[104m \033[7;32m \033[0m");
+        1:  107:	test_draw();
+       1*:  108:	CHECK_INT(pixel(0, 0, 1, 1), colpixel(1));
+       1*:  109:	CHECK_INT(pixel(1, 0, 1, 1), colpixel(196));
+       1*:  110:	CHECK_INT(pixel(2, 0, 1, 1), colpixel(12));
+       1*:  111:	CHECK_INT(pixel(3, 0, 1, 1), colpixel(2));
+       1*:  112:	CHECK(colpixel(1) != colpixel(defaultbg));
+        1:  113:}
+------------------
+t_reg_x_palette_colors_reach_the_screen:
+        1:  103:TEST(x_palette_colors_reach_the_screen)
+------------------
+        -:  114:
+        2:  115:TEST(x_reverse_video_and_selection)
+        -:  116:{
+        1:  117:	clear();
+        1:  118:	test_feed("          x");
+        1:  119:	test_draw();
+       1*:  120:	CHECK_INT(pixel(8, 3, 1, 1), colpixel(defaultbg));
+        1:  121:	test_feed("\033[?5h");
+        1:  122:	test_draw();
+       1*:  123:	CHECK_INT(pixel(8, 3, 1, 1), colpixel(defaultfg));
+        1:  124:	test_feed("\033[?5l");
+        1:  125:	test_draw();
+       1*:  126:	CHECK_INT(pixel(8, 3, 1, 1), colpixel(defaultbg));
+        -:  127:
+        1:  128:	selstart(2, 0, 0);
+        1:  129:	selextend(4, 0, SEL_REGULAR, 0);
+        1:  130:	test_draw();
+       1*:  131:	CHECK_INT(pixel(3, 0, 1, 1), colpixel(defaultfg));
+       1*:  132:	CHECK_INT(pixel(6, 0, 1, 1), colpixel(defaultbg));
+        1:  133:	selclear();
+        1:  134:}
+------------------
+x_reverse_video_and_selection:
+        1:  115:TEST(x_reverse_video_and_selection)
+        -:  116:{
+        1:  117:	clear();
+        1:  118:	test_feed("          x");
+        1:  119:	test_draw();
+       1*:  120:	CHECK_INT(pixel(8, 3, 1, 1), colpixel(defaultbg));
+        1:  121:	test_feed("\033[?5h");
+        1:  122:	test_draw();
+       1*:  123:	CHECK_INT(pixel(8, 3, 1, 1), colpixel(defaultfg));
+        1:  124:	test_feed("\033[?5l");
+        1:  125:	test_draw();
+       1*:  126:	CHECK_INT(pixel(8, 3, 1, 1), colpixel(defaultbg));
+        -:  127:
+        1:  128:	selstart(2, 0, 0);
+        1:  129:	selextend(4, 0, SEL_REGULAR, 0);
+        1:  130:	test_draw();
+       1*:  131:	CHECK_INT(pixel(3, 0, 1, 1), colpixel(defaultfg));
+       1*:  132:	CHECK_INT(pixel(6, 0, 1, 1), colpixel(defaultbg));
+        1:  133:	selclear();
+        1:  134:}
+------------------
+t_reg_x_reverse_video_and_selection:
+        1:  115:TEST(x_reverse_video_and_selection)
+------------------
+        -:  135:
+        2:  136:TEST(x_osc_changes_and_reports_colors)
+        -:  137:{
+        1:  138:	uchar r, g, b;
+        -:  139:
+        1:  140:	clear();
+        1:  141:	xgetcolor(1, &r, &g, &b);
+        1:  142:	test_feed("\033]4;1;#112233\a\033]4;1;?\a");
+       1*:  143:	CHECK_STR(ttyout(NULL), "\033]4;1;rgb:1111/2222/3333\a");
+        1:  144:	test_feed("\033]104;1\a");
+       1*:  145:	CHECK_INT(dc.col[1].color.red >> 8, r);
+       1*:  146:	CHECK_INT(dc.col[1].color.blue >> 8, b);
+        -:  147:
+        -:  148:	/* the background, down to the pixels */
+        1:  149:	test_feed("\033]11;#123456\a\033]11;?\a");
+       1*:  150:	CHECK_STR(ttyout(NULL), "\033]11;rgb:1212/3434/5656\a");
+        1:  151:	test_draw();
+        1:  152:	if (DefaultDepth(xw.dpy, xw.scr) >= 24)
+       1*:  153:		CHECK_INT(pixel(5, 5, 1, 1), 0x123456);
+        1:  154:	test_feed("\033]111\a");
+        1:  155:	test_draw();
+       1*:  156:	CHECK_INT(pixel(5, 5, 1, 1), colpixel(defaultbg));
+        -:  157:
+        -:  158:	/* bad colors and indices change nothing */
+       1*:  159:	CHECK_INT(xsetcolorname(1, "no such color"), 1);
+       1*:  160:	CHECK_INT(xsetcolorname(-1, "red"), 1);
+       1*:  161:	CHECK_INT(xsetcolorname(dc.collen, "red"), 1);
+       1*:  162:	CHECK_INT(xgetcolor(dc.collen, &r, &g, &b), 1);
+        1:  163:	test_feed("\033]4;99999;red\a\033]4;1;bogus\a\033]4;99999;?\a");
+       1*:  164:	CHECK_STR(ttyout(NULL), "");
+        1:  165:	xloadcols();
+       1*:  166:	CHECK_INT(nxerror, 0);
+        1:  167:}
+------------------
+x_osc_changes_and_reports_colors:
+        1:  136:TEST(x_osc_changes_and_reports_colors)
+        -:  137:{
+        1:  138:	uchar r, g, b;
+        -:  139:
+        1:  140:	clear();
+        1:  141:	xgetcolor(1, &r, &g, &b);
+        1:  142:	test_feed("\033]4;1;#112233\a\033]4;1;?\a");
+       1*:  143:	CHECK_STR(ttyout(NULL), "\033]4;1;rgb:1111/2222/3333\a");
+        1:  144:	test_feed("\033]104;1\a");
+       1*:  145:	CHECK_INT(dc.col[1].color.red >> 8, r);
+       1*:  146:	CHECK_INT(dc.col[1].color.blue >> 8, b);
+        -:  147:
+        -:  148:	/* the background, down to the pixels */
+        1:  149:	test_feed("\033]11;#123456\a\033]11;?\a");
+       1*:  150:	CHECK_STR(ttyout(NULL), "\033]11;rgb:1212/3434/5656\a");
+        1:  151:	test_draw();
+        1:  152:	if (DefaultDepth(xw.dpy, xw.scr) >= 24)
+       1*:  153:		CHECK_INT(pixel(5, 5, 1, 1), 0x123456);
+        1:  154:	test_feed("\033]111\a");
+        1:  155:	test_draw();
+       1*:  156:	CHECK_INT(pixel(5, 5, 1, 1), colpixel(defaultbg));
+        -:  157:
+        -:  158:	/* bad colors and indices change nothing */
+       1*:  159:	CHECK_INT(xsetcolorname(1, "no such color"), 1);
+       1*:  160:	CHECK_INT(xsetcolorname(-1, "red"), 1);
+       1*:  161:	CHECK_INT(xsetcolorname(dc.collen, "red"), 1);
+       1*:  162:	CHECK_INT(xgetcolor(dc.collen, &r, &g, &b), 1);
+        1:  163:	test_feed("\033]4;99999;red\a\033]4;1;bogus\a\033]4;99999;?\a");
+       1*:  164:	CHECK_STR(ttyout(NULL), "");
+        1:  165:	xloadcols();
+       1*:  166:	CHECK_INT(nxerror, 0);
+        1:  167:}
+------------------
+t_reg_x_osc_changes_and_reports_colors:
+        1:  136:TEST(x_osc_changes_and_reports_colors)
+------------------
+        -:  168:
+        -:  169:/* drawing */
+        2:  170:TEST(x_every_attribute_draws)
+        -:  171:{
+        1:  172:	static const char *attr[] = { "1", "2", "3", "4", "5", "7", "8", "9",
+        -:  173:	                              "1;3", "1;2", "4;9", "5;7", "1;3;4;7;9" };
+        1:  174:	static const char *color[] = { "", ";31;42", ";38;5;200;48;5;17",
+        -:  175:	                               ";38;2;1;2;3;48;2;200;210;220" };
+        1:  176:	char buf[256];
+        1:  177:	size_t i, j;
+        -:  178:
+        1:  179:	clear();
+       15:  180:	for (i = 0; i < LEN(attr); i++) {
+       65:  181:		for (j = 0; j < LEN(color); j++) {
+       52:  182:			snprintf(buf, sizeof(buf), "\033[%s%sma\344\270\255e\314\201"
+        -:  183:			         "\360\237\221\215\360\237\217\275\033[0m",
+        -:  184:			         attr[i], color[j]);
+       52:  185:			test_feed(buf);
+        -:  186:		}
+        -:  187:	}
+        1:  188:	test_draw();
+        1:  189:	MODBIT(win.mode, 1, MODE_BLINK);
+        1:  190:	test_draw();
+        1:  191:	MODBIT(win.mode, 0, MODE_BLINK);
+        1:  192:	test_feed("\033[?5h");
+        1:  193:	test_draw();
+        1:  194:	test_feed("\033[?5l\033[?25l");
+        1:  195:	test_draw();
+        1:  196:	test_feed("\033[?25h");
+        1:  197:	XSync(xw.dpy, False);
+       1*:  198:	CHECK_INT(nxerror, 0);
+        1:  199:}
+------------------
+x_every_attribute_draws:
+        1:  170:TEST(x_every_attribute_draws)
+        -:  171:{
+        1:  172:	static const char *attr[] = { "1", "2", "3", "4", "5", "7", "8", "9",
+        -:  173:	                              "1;3", "1;2", "4;9", "5;7", "1;3;4;7;9" };
+        1:  174:	static const char *color[] = { "", ";31;42", ";38;5;200;48;5;17",
+        -:  175:	                               ";38;2;1;2;3;48;2;200;210;220" };
+        1:  176:	char buf[256];
+        1:  177:	size_t i, j;
+        -:  178:
+        1:  179:	clear();
+       15:  180:	for (i = 0; i < LEN(attr); i++) {
+       65:  181:		for (j = 0; j < LEN(color); j++) {
+       52:  182:			snprintf(buf, sizeof(buf), "\033[%s%sma\344\270\255e\314\201"
+        -:  183:			         "\360\237\221\215\360\237\217\275\033[0m",
+        -:  184:			         attr[i], color[j]);
+       52:  185:			test_feed(buf);
+        -:  186:		}
+        -:  187:	}
+        1:  188:	test_draw();
+        1:  189:	MODBIT(win.mode, 1, MODE_BLINK);
+        1:  190:	test_draw();
+        1:  191:	MODBIT(win.mode, 0, MODE_BLINK);
+        1:  192:	test_feed("\033[?5h");
+        1:  193:	test_draw();
+        1:  194:	test_feed("\033[?5l\033[?25l");
+        1:  195:	test_draw();
+        1:  196:	test_feed("\033[?25h");
+        1:  197:	XSync(xw.dpy, False);
+       1*:  198:	CHECK_INT(nxerror, 0);
+        1:  199:}
+------------------
+t_reg_x_every_attribute_draws:
+        1:  170:TEST(x_every_attribute_draws)
+------------------
+        -:  200:
+        2:  201:TEST(x_window_title)
+        -:  202:{
+        1:  203:	XTextProperty prop;
+        -:  204:
+        1:  205:	test_feed("\033]0;hello w\303\266rld\a");
+        1:  206:	XSync(xw.dpy, False);
+       1*:  207:	CHECK(XGetTextProperty(xw.dpy, xw.win, &prop, xw.netwmname));
+       1*:  208:	CHECK_STR((char *)prop.value, "hello w\303\266rld");
+        1:  209:	XFree(prop.value);
+        -:  210:	/* an empty title is the default one */
+        1:  211:	test_feed("\033]0;\a");
+        1:  212:	XSync(xw.dpy, False);
+       1*:  213:	CHECK(XGetTextProperty(xw.dpy, xw.win, &prop, xw.netwmname));
+       1*:  214:	CHECK_STR((char *)prop.value, opt_title);
+        1:  215:	XFree(prop.value);
+        1:  216:}
+------------------
+x_window_title:
+        1:  201:TEST(x_window_title)
+        -:  202:{
+        1:  203:	XTextProperty prop;
+        -:  204:
+        1:  205:	test_feed("\033]0;hello w\303\266rld\a");
+        1:  206:	XSync(xw.dpy, False);
+       1*:  207:	CHECK(XGetTextProperty(xw.dpy, xw.win, &prop, xw.netwmname));
+       1*:  208:	CHECK_STR((char *)prop.value, "hello w\303\266rld");
+        1:  209:	XFree(prop.value);
+        -:  210:	/* an empty title is the default one */
+        1:  211:	test_feed("\033]0;\a");
+        1:  212:	XSync(xw.dpy, False);
+       1*:  213:	CHECK(XGetTextProperty(xw.dpy, xw.win, &prop, xw.netwmname));
+       1*:  214:	CHECK_STR((char *)prop.value, opt_title);
+        1:  215:	XFree(prop.value);
+        1:  216:}
+------------------
+t_reg_x_window_title:
+        1:  201:TEST(x_window_title)
+------------------
+        -:  217:
+        -:  218:/* keyboard */
+        2:  219:TEST(x_special_keys)
+        -:  220:{
+        1:  221:	clear();
+       1*:  222:	CHECK_STR(kmap(XK_Up, 0), "\033[A");
+       1*:  223:	CHECK_STR(kmap(XK_F1, 0), "\033OP");
+       1*:  224:	CHECK_STR(kmap(XK_Home, 0), "\033[H");
+       1*:  225:	CHECK_STR(kmap(XK_Delete, 0), "\033[P");
+       1*:  226:	CHECK_STR(kmap(XK_BackSpace, 0), "\177");
+       1*:  227:	CHECK_STR(kmap(XK_Up, ShiftMask), "\033[1;2A");
+       1*:  228:	CHECK_STR(kmap(XK_Up, ControlMask), "\033[1;5A");
+       1*:  229:	CHECK(kmap(XK_a, 0) == NULL);
+        -:  230:	/* application cursor keys */
+        1:  231:	test_feed("\033[?1h");
+       1*:  232:	CHECK_STR(kmap(XK_Up, 0), "\033OA");
+        1:  233:	test_feed("\033[?1l");
+       1*:  234:	CHECK_STR(kmap(XK_Up, 0), "\033[A");
+        -:  235:	/* application keypad */
+       1*:  236:	CHECK_STR(kmap(XK_KP_Up, 0), "\033[A");
+        1:  237:	test_feed("\033=");
+       1*:  238:	CHECK_STR(kmap(XK_KP_Up, 0), "\033Ox");
+        1:  239:	test_feed("\033>");
+       1*:  240:	CHECK_STR(kmap(XK_KP_Up, 0), "\033[A");
+        1:  241:}
+------------------
+x_special_keys:
+        1:  219:TEST(x_special_keys)
+        -:  220:{
+        1:  221:	clear();
+       1*:  222:	CHECK_STR(kmap(XK_Up, 0), "\033[A");
+       1*:  223:	CHECK_STR(kmap(XK_F1, 0), "\033OP");
+       1*:  224:	CHECK_STR(kmap(XK_Home, 0), "\033[H");
+       1*:  225:	CHECK_STR(kmap(XK_Delete, 0), "\033[P");
+       1*:  226:	CHECK_STR(kmap(XK_BackSpace, 0), "\177");
+       1*:  227:	CHECK_STR(kmap(XK_Up, ShiftMask), "\033[1;2A");
+       1*:  228:	CHECK_STR(kmap(XK_Up, ControlMask), "\033[1;5A");
+       1*:  229:	CHECK(kmap(XK_a, 0) == NULL);
+        -:  230:	/* application cursor keys */
+        1:  231:	test_feed("\033[?1h");
+       1*:  232:	CHECK_STR(kmap(XK_Up, 0), "\033OA");
+        1:  233:	test_feed("\033[?1l");
+       1*:  234:	CHECK_STR(kmap(XK_Up, 0), "\033[A");
+        -:  235:	/* application keypad */
+       1*:  236:	CHECK_STR(kmap(XK_KP_Up, 0), "\033[A");
+        1:  237:	test_feed("\033=");
+       1*:  238:	CHECK_STR(kmap(XK_KP_Up, 0), "\033Ox");
+        1:  239:	test_feed("\033>");
+       1*:  240:	CHECK_STR(kmap(XK_KP_Up, 0), "\033[A");
+        1:  241:}
+------------------
+t_reg_x_special_keys:
+        1:  219:TEST(x_special_keys)
+------------------
+        -:  242:
+        2:  243:TEST(x_key_presses)
+        -:  244:{
+        1:  245:	if (!XKeysymToKeycode(xw.dpy, XK_a))
+    #####:  246:		SKIP("the keyboard has no key a");
+        1:  247:	clear();
+        1:  248:	press(XK_a, 0);
+       1*:  249:	CHECK_STR(ttyout(NULL), "a");
+        1:  250:	press(XK_a, ShiftMask);
+       1*:  251:	CHECK_STR(ttyout(NULL), "A");
+        1:  252:	press(XK_a, ControlMask);
+       1*:  253:	CHECK_STR(ttyout(NULL), "\001");
+        1:  254:	press(XK_a, Mod1Mask);
+       1*:  255:	CHECK_STR(ttyout(NULL), "\033a");
+        1:  256:	press(XK_Up, 0);
+       1*:  257:	CHECK_STR(ttyout(NULL), "\033[A");
+        1:  258:	press(XK_Return, 0);
+       1*:  259:	CHECK_STR(ttyout(NULL), "\r");
+        -:  260:	/* meta sets the eighth bit */
+        1:  261:	test_feed("\033[?1034h");
+        1:  262:	press(XK_a, Mod1Mask);
+       1*:  263:	CHECK_STR(ttyout(NULL), "\303\241");
+        1:  264:	test_feed("\033[?1034l");
+        -:  265:	/* locked keyboard */
+        1:  266:	test_feed("\033[2h");
+        1:  267:	press(XK_a, 0);
+       1*:  268:	CHECK_STR(ttyout(NULL), "");
+        1:  269:	test_feed("\033[2l");
+        -:  270:	/* nothing was echoed */
+       1*:  271:	CHECK_INT(test_cursorx(), 0);
+        -:  272:}
+------------------
+x_key_presses:
+        1:  243:TEST(x_key_presses)
+        -:  244:{
+        1:  245:	if (!XKeysymToKeycode(xw.dpy, XK_a))
+    #####:  246:		SKIP("the keyboard has no key a");
+        1:  247:	clear();
+        1:  248:	press(XK_a, 0);
+       1*:  249:	CHECK_STR(ttyout(NULL), "a");
+        1:  250:	press(XK_a, ShiftMask);
+       1*:  251:	CHECK_STR(ttyout(NULL), "A");
+        1:  252:	press(XK_a, ControlMask);
+       1*:  253:	CHECK_STR(ttyout(NULL), "\001");
+        1:  254:	press(XK_a, Mod1Mask);
+       1*:  255:	CHECK_STR(ttyout(NULL), "\033a");
+        1:  256:	press(XK_Up, 0);
+       1*:  257:	CHECK_STR(ttyout(NULL), "\033[A");
+        1:  258:	press(XK_Return, 0);
+       1*:  259:	CHECK_STR(ttyout(NULL), "\r");
+        -:  260:	/* meta sets the eighth bit */
+        1:  261:	test_feed("\033[?1034h");
+        1:  262:	press(XK_a, Mod1Mask);
+       1*:  263:	CHECK_STR(ttyout(NULL), "\303\241");
+        1:  264:	test_feed("\033[?1034l");
+        -:  265:	/* locked keyboard */
+        1:  266:	test_feed("\033[2h");
+        1:  267:	press(XK_a, 0);
+       1*:  268:	CHECK_STR(ttyout(NULL), "");
+        1:  269:	test_feed("\033[2l");
+        -:  270:	/* nothing was echoed */
+       1*:  271:	CHECK_INT(test_cursorx(), 0);
+        -:  272:}
+------------------
+t_reg_x_key_presses:
+        1:  243:TEST(x_key_presses)
+------------------
+        -:  273:
+        2:  274:TEST(x_zoom_shortcuts)
+        -:  275:{
+        1:  276:	double size = usedfontsize;
+        1:  277:	int cw = win.cw;
+        -:  278:
+        1:  279:	if (!XKeysymToKeycode(xw.dpy, XK_Prior))
+    #####:  280:		SKIP("the keyboard has no page up key");
+        1:  281:	press(XK_Prior, ControlMask | ShiftMask);
+       1*:  282:	CHECK(usedfontsize > size);
+       1*:  283:	CHECK(win.cw >= cw);
+        1:  284:	press(XK_Next, ControlMask | ShiftMask);
+       1*:  285:	CHECK(usedfontsize == size);
+        1:  286:	press(XK_Prior, ControlMask | ShiftMask);
+        1:  287:	press(XK_Home, ControlMask | ShiftMask);
+       1*:  288:	CHECK(usedfontsize == size);
+       1*:  289:	CHECK_INT(win.cw, cw);
+        -:  290:	/* shortcuts send nothing */
+       1*:  291:	CHECK_STR(ttyout(NULL), "");
+        -:  292:}
+------------------
+x_zoom_shortcuts:
+        1:  274:TEST(x_zoom_shortcuts)
+        -:  275:{
+        1:  276:	double size = usedfontsize;
+        1:  277:	int cw = win.cw;
+        -:  278:
+        1:  279:	if (!XKeysymToKeycode(xw.dpy, XK_Prior))
+    #####:  280:		SKIP("the keyboard has no page up key");
+        1:  281:	press(XK_Prior, ControlMask | ShiftMask);
+       1*:  282:	CHECK(usedfontsize > size);
+       1*:  283:	CHECK(win.cw >= cw);
+        1:  284:	press(XK_Next, ControlMask | ShiftMask);
+       1*:  285:	CHECK(usedfontsize == size);
+        1:  286:	press(XK_Prior, ControlMask | ShiftMask);
+        1:  287:	press(XK_Home, ControlMask | ShiftMask);
+       1*:  288:	CHECK(usedfontsize == size);
+       1*:  289:	CHECK_INT(win.cw, cw);
+        -:  290:	/* shortcuts send nothing */
+       1*:  291:	CHECK_STR(ttyout(NULL), "");
+        -:  292:}
+------------------
+t_reg_x_zoom_shortcuts:
+        1:  274:TEST(x_zoom_shortcuts)
+------------------
+        -:  293:
+        -:  294:/* mouse */
+        2:  295:TEST(x_mouse_reports)
+        -:  296:{
+        1:  297:	clear();
+        -:  298:	/* not asked for: the mouse selects */
+        1:  299:	button(ButtonPress, Button1, 2, 1, 0);
+        1:  300:	button(ButtonRelease, Button1, 2, 1, Button1Mask);
+       1*:  301:	CHECK_STR(ttyout(NULL), "");
+        -:  302:
+        1:  303:	test_feed("\033[?1000h");
+        1:  304:	button(ButtonPress, Button1, 2, 1, 0);
+       1*:  305:	CHECK_STR(ttyout(NULL), "\033[M #\"");
+        1:  306:	button(ButtonRelease, Button1, 2, 1, Button1Mask);
+       1*:  307:	CHECK_STR(ttyout(NULL), "\033[M##\"");
+        1:  308:	button(MotionNotify, 0, 3, 1, 0);
+       1*:  309:	CHECK_STR(ttyout(NULL), "");
+        -:  310:
+        1:  311:	test_feed("\033[?1006h");
+        1:  312:	button(ButtonPress, Button1, 2, 1, 0);
+       1*:  313:	CHECK_STR(ttyout(NULL), "\033[<0;3;2M");
+        1:  314:	button(ButtonRelease, Button1, 2, 1, Button1Mask);
+       1*:  315:	CHECK_STR(ttyout(NULL), "\033[<0;3;2m");
+        1:  316:	button(ButtonPress, Button3, 0, 0, ControlMask);
+       1*:  317:	CHECK_STR(ttyout(NULL), "\033[<18;1;1M");
+        1:  318:	button(ButtonRelease, Button3, 0, 0, ControlMask);
+        1:  319:	ttyout(NULL);
+        -:  320:	/* the wheel has no release */
+        1:  321:	button(ButtonPress, Button4, 5, 5, 0);
+       1*:  322:	CHECK_STR(ttyout(NULL), "\033[<64;6;6M");
+        1:  323:	button(ButtonRelease, Button4, 5, 5, 0);
+       1*:  324:	CHECK_STR(ttyout(NULL), "");
+        -:  325:
+        -:  326:	/* motion with a button down, then any motion */
+        1:  327:	test_feed("\033[?1002h");
+        1:  328:	button(ButtonPress, Button1, 2, 1, 0);
+        1:  329:	button(MotionNotify, 0, 4, 1, Button1Mask);
+        1:  330:	button(MotionNotify, 0, 4, 1, Button1Mask);
+       1*:  331:	CHECK_STR(ttyout(NULL), "\033[<0;3;2M\033[<32;5;2M");
+        1:  332:	button(ButtonRelease, Button1, 4, 1, Button1Mask);
+        1:  333:	ttyout(NULL);
+        1:  334:	button(MotionNotify, 0, 6, 1, 0);
+       1*:  335:	CHECK_STR(ttyout(NULL), "");
+        1:  336:	test_feed("\033[?1003h");
+        1:  337:	button(MotionNotify, 0, 7, 2, 0);
+       1*:  338:	CHECK_STR(ttyout(NULL), "\033[<35;8;3M");
+        -:  339:
+        -:  340:	/* shift takes the mouse back for selecting */
+        1:  341:	button(ButtonPress, Button1, 2, 1, ShiftMask);
+        1:  342:	button(ButtonRelease, Button1, 2, 1, ShiftMask | Button1Mask);
+       1*:  343:	CHECK_STR(ttyout(NULL), "");
+        1:  344:	test_feed("\033[?1000l\033[?1002l\033[?1003l\033[?1006l");
+        1:  345:	selclear();
+        1:  346:}
+------------------
+x_mouse_reports:
+        1:  295:TEST(x_mouse_reports)
+        -:  296:{
+        1:  297:	clear();
+        -:  298:	/* not asked for: the mouse selects */
+        1:  299:	button(ButtonPress, Button1, 2, 1, 0);
+        1:  300:	button(ButtonRelease, Button1, 2, 1, Button1Mask);
+       1*:  301:	CHECK_STR(ttyout(NULL), "");
+        -:  302:
+        1:  303:	test_feed("\033[?1000h");
+        1:  304:	button(ButtonPress, Button1, 2, 1, 0);
+       1*:  305:	CHECK_STR(ttyout(NULL), "\033[M #\"");
+        1:  306:	button(ButtonRelease, Button1, 2, 1, Button1Mask);
+       1*:  307:	CHECK_STR(ttyout(NULL), "\033[M##\"");
+        1:  308:	button(MotionNotify, 0, 3, 1, 0);
+       1*:  309:	CHECK_STR(ttyout(NULL), "");
+        -:  310:
+        1:  311:	test_feed("\033[?1006h");
+        1:  312:	button(ButtonPress, Button1, 2, 1, 0);
+       1*:  313:	CHECK_STR(ttyout(NULL), "\033[<0;3;2M");
+        1:  314:	button(ButtonRelease, Button1, 2, 1, Button1Mask);
+       1*:  315:	CHECK_STR(ttyout(NULL), "\033[<0;3;2m");
+        1:  316:	button(ButtonPress, Button3, 0, 0, ControlMask);
+       1*:  317:	CHECK_STR(ttyout(NULL), "\033[<18;1;1M");
+        1:  318:	button(ButtonRelease, Button3, 0, 0, ControlMask);
+        1:  319:	ttyout(NULL);
+        -:  320:	/* the wheel has no release */
+        1:  321:	button(ButtonPress, Button4, 5, 5, 0);
+       1*:  322:	CHECK_STR(ttyout(NULL), "\033[<64;6;6M");
+        1:  323:	button(ButtonRelease, Button4, 5, 5, 0);
+       1*:  324:	CHECK_STR(ttyout(NULL), "");
+        -:  325:
+        -:  326:	/* motion with a button down, then any motion */
+        1:  327:	test_feed("\033[?1002h");
+        1:  328:	button(ButtonPress, Button1, 2, 1, 0);
+        1:  329:	button(MotionNotify, 0, 4, 1, Button1Mask);
+        1:  330:	button(MotionNotify, 0, 4, 1, Button1Mask);
+       1*:  331:	CHECK_STR(ttyout(NULL), "\033[<0;3;2M\033[<32;5;2M");
+        1:  332:	button(ButtonRelease, Button1, 4, 1, Button1Mask);
+        1:  333:	ttyout(NULL);
+        1:  334:	button(MotionNotify, 0, 6, 1, 0);
+       1*:  335:	CHECK_STR(ttyout(NULL), "");
+        1:  336:	test_feed("\033[?1003h");
+        1:  337:	button(MotionNotify, 0, 7, 2, 0);
+       1*:  338:	CHECK_STR(ttyout(NULL), "\033[<35;8;3M");
+        -:  339:
+        -:  340:	/* shift takes the mouse back for selecting */
+        1:  341:	button(ButtonPress, Button1, 2, 1, ShiftMask);
+        1:  342:	button(ButtonRelease, Button1, 2, 1, ShiftMask | Button1Mask);
+       1*:  343:	CHECK_STR(ttyout(NULL), "");
+        1:  344:	test_feed("\033[?1000l\033[?1002l\033[?1003l\033[?1006l");
+        1:  345:	selclear();
+        1:  346:}
+------------------
+t_reg_x_mouse_reports:
+        1:  295:TEST(x_mouse_reports)
+------------------
+        -:  347:
+        2:  348:TEST(x_mouse_selects_and_wheel_scrolls)
+        -:  349:{
+        1:  350:	char *s;
+        -:  351:
+        1:  352:	clear();
+        1:  353:	test_feed("hello world");
+        -:  354:	/* no double click with the clicks of other tests */
+        1:  355:	memset(&xsel.tclick1, 0, sizeof(xsel.tclick1));
+        1:  356:	memset(&xsel.tclick2, 0, sizeof(xsel.tclick2));
+        1:  357:	button(ButtonPress, Button1, 0, 0, 0);
+        1:  358:	button(MotionNotify, 0, 4, 0, Button1Mask);
+        1:  359:	button(ButtonRelease, Button1, 4, 0, Button1Mask);
+        1:  360:	s = getsel();
+       1*:  361:	CHECK_STR(s, "hello");
+        1:  362:	free(s);
+       1*:  363:	CHECK_STR(xsel.primary, "hello");
+        1:  364:	selclear();
+        1:  365:	ttyout(NULL);
+        -:  366:
+        -:  367:	/* a second click soon after takes the word, a third the line */
+        1:  368:	memset(&xsel.tclick1, 0, sizeof(xsel.tclick1));
+        1:  369:	memset(&xsel.tclick2, 0, sizeof(xsel.tclick2));
+        1:  370:	button(ButtonPress, Button1, 7, 0, 0);
+        1:  371:	button(ButtonRelease, Button1, 7, 0, Button1Mask);
+        1:  372:	button(ButtonPress, Button1, 7, 0, 0);
+        1:  373:	button(ButtonRelease, Button1, 7, 0, Button1Mask);
+       1*:  374:	CHECK_STR(xsel.primary, "world");
+        1:  375:	button(ButtonPress, Button1, 7, 0, 0);
+        1:  376:	button(ButtonRelease, Button1, 7, 0, Button1Mask);
+       1*:  377:	CHECK_STR(xsel.primary, "hello world\n");
+        1:  378:	selclear();
+        1:  379:	ttyout(NULL);
+        -:  380:
+        -:  381:	/* wheel: what config.def.h binds to it */
+        1:  382:	button(ButtonPress, Button4, 0, 0, 0);
+       1*:  383:	CHECK_STR(ttyout(NULL), "\031");
+        1:  384:	button(ButtonPress, Button5, 0, 0, 0);
+       1*:  385:	CHECK_STR(ttyout(NULL), "\005");
+        1:  386:}
+------------------
+x_mouse_selects_and_wheel_scrolls:
+        1:  348:TEST(x_mouse_selects_and_wheel_scrolls)
+        -:  349:{
+        1:  350:	char *s;
+        -:  351:
+        1:  352:	clear();
+        1:  353:	test_feed("hello world");
+        -:  354:	/* no double click with the clicks of other tests */
+        1:  355:	memset(&xsel.tclick1, 0, sizeof(xsel.tclick1));
+        1:  356:	memset(&xsel.tclick2, 0, sizeof(xsel.tclick2));
+        1:  357:	button(ButtonPress, Button1, 0, 0, 0);
+        1:  358:	button(MotionNotify, 0, 4, 0, Button1Mask);
+        1:  359:	button(ButtonRelease, Button1, 4, 0, Button1Mask);
+        1:  360:	s = getsel();
+       1*:  361:	CHECK_STR(s, "hello");
+        1:  362:	free(s);
+       1*:  363:	CHECK_STR(xsel.primary, "hello");
+        1:  364:	selclear();
+        1:  365:	ttyout(NULL);
+        -:  366:
+        -:  367:	/* a second click soon after takes the word, a third the line */
+        1:  368:	memset(&xsel.tclick1, 0, sizeof(xsel.tclick1));
+        1:  369:	memset(&xsel.tclick2, 0, sizeof(xsel.tclick2));
+        1:  370:	button(ButtonPress, Button1, 7, 0, 0);
+        1:  371:	button(ButtonRelease, Button1, 7, 0, Button1Mask);
+        1:  372:	button(ButtonPress, Button1, 7, 0, 0);
+        1:  373:	button(ButtonRelease, Button1, 7, 0, Button1Mask);
+       1*:  374:	CHECK_STR(xsel.primary, "world");
+        1:  375:	button(ButtonPress, Button1, 7, 0, 0);
+        1:  376:	button(ButtonRelease, Button1, 7, 0, Button1Mask);
+       1*:  377:	CHECK_STR(xsel.primary, "hello world\n");
+        1:  378:	selclear();
+        1:  379:	ttyout(NULL);
+        -:  380:
+        -:  381:	/* wheel: what config.def.h binds to it */
+        1:  382:	button(ButtonPress, Button4, 0, 0, 0);
+       1*:  383:	CHECK_STR(ttyout(NULL), "\031");
+        1:  384:	button(ButtonPress, Button5, 0, 0, 0);
+       1*:  385:	CHECK_STR(ttyout(NULL), "\005");
+        1:  386:}
+------------------
+t_reg_x_mouse_selects_and_wheel_scrolls:
+        1:  348:TEST(x_mouse_selects_and_wheel_scrolls)
+------------------
+        -:  387:
+        2:  388:TEST(x_focus_reports)
+        -:  389:{
+        1:  390:	XEvent e = { 0 };
+        -:  391:
+        1:  392:	clear();
+        1:  393:	e.xfocus.type = FocusIn;
+        1:  394:	e.xfocus.mode = NotifyNormal;
+        1:  395:	focus(&e);
+       1*:  396:	CHECK(win.mode & MODE_FOCUSED);
+       1*:  397:	CHECK_STR(ttyout(NULL), "");
+        1:  398:	test_feed("\033[?1004h");
+        1:  399:	e.xfocus.type = FocusOut;
+        1:  400:	focus(&e);
+       1*:  401:	CHECK(!(win.mode & MODE_FOCUSED));
+       1*:  402:	CHECK_STR(ttyout(NULL), "\033[O");
+        1:  403:	e.xfocus.type = FocusIn;
+        1:  404:	focus(&e);
+       1*:  405:	CHECK_STR(ttyout(NULL), "\033[I");
+        1:  406:	test_feed("\033[?1004l");
+        1:  407:	e.xfocus.type = FocusOut;
+        1:  408:	focus(&e);
+        1:  409:}
+------------------
+x_focus_reports:
+        1:  388:TEST(x_focus_reports)
+        -:  389:{
+        1:  390:	XEvent e = { 0 };
+        -:  391:
+        1:  392:	clear();
+        1:  393:	e.xfocus.type = FocusIn;
+        1:  394:	e.xfocus.mode = NotifyNormal;
+        1:  395:	focus(&e);
+       1*:  396:	CHECK(win.mode & MODE_FOCUSED);
+       1*:  397:	CHECK_STR(ttyout(NULL), "");
+        1:  398:	test_feed("\033[?1004h");
+        1:  399:	e.xfocus.type = FocusOut;
+        1:  400:	focus(&e);
+       1*:  401:	CHECK(!(win.mode & MODE_FOCUSED));
+       1*:  402:	CHECK_STR(ttyout(NULL), "\033[O");
+        1:  403:	e.xfocus.type = FocusIn;
+        1:  404:	focus(&e);
+       1*:  405:	CHECK_STR(ttyout(NULL), "\033[I");
+        1:  406:	test_feed("\033[?1004l");
+        1:  407:	e.xfocus.type = FocusOut;
+        1:  408:	focus(&e);
+        1:  409:}
+------------------
+t_reg_x_focus_reports:
+        1:  388:TEST(x_focus_reports)
+------------------
+        -:  410:
+        -:  411:/* clipboard */
+        2:  412:TEST(x_copy_and_paste_through_the_x_server)
+        -:  413:{
+        1:  414:	clear();
+        1:  415:	xsetsel(xstrdup("from st \342\202\254\nline two"));
+        1:  416:	pump();
+       1*:  417:	CHECK(XGetSelectionOwner(xw.dpy, XA_PRIMARY) == xw.win);
+        -:  418:
+        -:  419:	/* st asks the owner, itself, and types what it gets */
+        1:  420:	selpaste(NULL);
+        1:  421:	pump();
+       1*:  422:	CHECK_STR(ttyout(NULL), "from st \342\202\254\rline two");
+        -:  423:
+        1:  424:	clipcopy(NULL);
+        1:  425:	pump();
+       1*:  426:	CHECK(XGetSelectionOwner(xw.dpy, xsel.clipboard ?
+        -:  427:			XInternAtom(xw.dpy, "CLIPBOARD", 0) : XA_PRIMARY) == xw.win);
+        1:  428:	clippaste(NULL);
+        1:  429:	pump();
+       1*:  430:	CHECK_STR(ttyout(NULL), "from st \342\202\254\rline two");
+       1*:  431:	CHECK_INT(nxerror, 0);
+        1:  432:}
+------------------
+x_copy_and_paste_through_the_x_server:
+        1:  412:TEST(x_copy_and_paste_through_the_x_server)
+        -:  413:{
+        1:  414:	clear();
+        1:  415:	xsetsel(xstrdup("from st \342\202\254\nline two"));
+        1:  416:	pump();
+       1*:  417:	CHECK(XGetSelectionOwner(xw.dpy, XA_PRIMARY) == xw.win);
+        -:  418:
+        -:  419:	/* st asks the owner, itself, and types what it gets */
+        1:  420:	selpaste(NULL);
+        1:  421:	pump();
+       1*:  422:	CHECK_STR(ttyout(NULL), "from st \342\202\254\rline two");
+        -:  423:
+        1:  424:	clipcopy(NULL);
+        1:  425:	pump();
+       1*:  426:	CHECK(XGetSelectionOwner(xw.dpy, xsel.clipboard ?
+        -:  427:			XInternAtom(xw.dpy, "CLIPBOARD", 0) : XA_PRIMARY) == xw.win);
+        1:  428:	clippaste(NULL);
+        1:  429:	pump();
+       1*:  430:	CHECK_STR(ttyout(NULL), "from st \342\202\254\rline two");
+       1*:  431:	CHECK_INT(nxerror, 0);
+        1:  432:}
+------------------
+t_reg_x_copy_and_paste_through_the_x_server:
+        1:  412:TEST(x_copy_and_paste_through_the_x_server)
+------------------
+        -:  433:
+        -:  434:/* zoom and resize */
+        -:  435:static void
+       30:  436:fillscreen(void)
+        -:  437:{
+       30:  438:	int i;
+        -:  439:
+       30:  440:	test_feed("\033[H\033[2J");
+     7134:  441:	for (i = 0; i < test_rows() * test_cols() / 8 + 1; i++)
+     7074:  442:		test_feed("ab \344\270\255 e\314\201\360\237\221\215\360\237\217\275"
+        -:  443:		          "\033[1;7mX\033[0m");
+       30:  444:}
+        -:  445:
+        2:  446:TEST(x_zoom_in_and_out)
+        -:  447:{
+        1:  448:	Arg up = { .f = +2 }, down = { .f = -2 }, none = { .f = 0 };
+        1:  449:	double size = usedfontsize;
+        1:  450:	int cw = win.cw, ch = win.ch, cols = test_cols(), rows = test_rows();
+        1:  451:	int i;
+        -:  452:
+       12:  453:	for (i = 0; i < 10; i++) {
+       10:  454:		zoom(&up);
+      10*:  455:		CHECK(usedfontsize == size + 2 * (i + 1));
+        -:  456:		/* the terminal is what fits into the window, at least a cell */
+      10*:  457:		CHECK_INT(test_cols(), MAX(1, (win.w - 2 * borderpx) / win.cw));
+      10*:  458:		CHECK_INT(test_rows(), MAX(1, (win.h - 2 * borderpx) / win.ch));
+      10*:  459:		CHECK_INT(win.tw, test_cols() * win.cw);
+      10*:  460:		CHECK_INT(win.th, test_rows() * win.ch);
+       10:  461:		fillscreen();
+       10:  462:		test_draw();
+        -:  463:	}
+       1*:  464:	CHECK(win.cw > cw);
+       1*:  465:	CHECK(win.ch > ch);
+       1*:  466:	CHECK(test_cols() < cols);
+       15:  467:	for (i = 0; i < 14; i++) {
+       14:  468:		zoom(&down);
+       14:  469:		fillscreen();
+       14:  470:		test_draw();
+        -:  471:	}
+       1*:  472:	CHECK(win.cw < cw);
+        1:  473:	zoomreset(&none);
+       1*:  474:	CHECK(usedfontsize == size);
+       1*:  475:	CHECK_INT(win.cw, cw);
+       1*:  476:	CHECK_INT(win.ch, ch);
+       1*:  477:	CHECK_INT(test_cols(), cols);
+       1*:  478:	CHECK_INT(test_rows(), rows);
+        1:  479:	XSync(xw.dpy, False);
+       1*:  480:	CHECK_INT(nxerror, 0);
+        1:  481:}
+------------------
+x_zoom_in_and_out:
+        1:  446:TEST(x_zoom_in_and_out)
+        -:  447:{
+        1:  448:	Arg up = { .f = +2 }, down = { .f = -2 }, none = { .f = 0 };
+        1:  449:	double size = usedfontsize;
+        1:  450:	int cw = win.cw, ch = win.ch, cols = test_cols(), rows = test_rows();
+        1:  451:	int i;
+        -:  452:
+       12:  453:	for (i = 0; i < 10; i++) {
+       10:  454:		zoom(&up);
+      10*:  455:		CHECK(usedfontsize == size + 2 * (i + 1));
+        -:  456:		/* the terminal is what fits into the window, at least a cell */
+      10*:  457:		CHECK_INT(test_cols(), MAX(1, (win.w - 2 * borderpx) / win.cw));
+      10*:  458:		CHECK_INT(test_rows(), MAX(1, (win.h - 2 * borderpx) / win.ch));
+      10*:  459:		CHECK_INT(win.tw, test_cols() * win.cw);
+      10*:  460:		CHECK_INT(win.th, test_rows() * win.ch);
+       10:  461:		fillscreen();
+       10:  462:		test_draw();
+        -:  463:	}
+       1*:  464:	CHECK(win.cw > cw);
+       1*:  465:	CHECK(win.ch > ch);
+       1*:  466:	CHECK(test_cols() < cols);
+       15:  467:	for (i = 0; i < 14; i++) {
+       14:  468:		zoom(&down);
+       14:  469:		fillscreen();
+       14:  470:		test_draw();
+        -:  471:	}
+       1*:  472:	CHECK(win.cw < cw);
+        1:  473:	zoomreset(&none);
+       1*:  474:	CHECK(usedfontsize == size);
+       1*:  475:	CHECK_INT(win.cw, cw);
+       1*:  476:	CHECK_INT(win.ch, ch);
+       1*:  477:	CHECK_INT(test_cols(), cols);
+       1*:  478:	CHECK_INT(test_rows(), rows);
+        1:  479:	XSync(xw.dpy, False);
+       1*:  480:	CHECK_INT(nxerror, 0);
+        1:  481:}
+------------------
+t_reg_x_zoom_in_and_out:
+        1:  446:TEST(x_zoom_in_and_out)
+------------------
+        -:  482:
+        2:  483:TEST(x_window_resize)
+        -:  484:{
+        1:  485:	static const int size[][2] = { { 1, 1 }, { 3, 500 }, { 900, 2 },
+        -:  486:	                               { 1200, 900 }, { 37, 41 }, { 640, 480 } };
+        1:  487:	int w = win.w, h = win.h;
+        1:  488:	size_t i;
+        -:  489:
+        7:  490:	for (i = 0; i < LEN(size); i++) {
+        6:  491:		cresize(size[i][0], size[i][1]);
+       6*:  492:		CHECK(test_cols() >= 1);
+       6*:  493:		CHECK(test_rows() >= 1);
+       6*:  494:		CHECK_INT(test_cols(), MAX(1, (size[i][0] - 2 * borderpx) / win.cw));
+       6*:  495:		CHECK_INT(test_rows(), MAX(1, (size[i][1] - 2 * borderpx) / win.ch));
+        6:  496:		fillscreen();
+        6:  497:		test_draw();
+        -:  498:	}
+        1:  499:	cresize(w, h);
+        1:  500:	test_draw();
+        1:  501:	XSync(xw.dpy, False);
+       1*:  502:	CHECK_INT(nxerror, 0);
+        1:  503:}
+------------------
+x_window_resize:
+        1:  483:TEST(x_window_resize)
+        -:  484:{
+        1:  485:	static const int size[][2] = { { 1, 1 }, { 3, 500 }, { 900, 2 },
+        -:  486:	                               { 1200, 900 }, { 37, 41 }, { 640, 480 } };
+        1:  487:	int w = win.w, h = win.h;
+        1:  488:	size_t i;
+        -:  489:
+        7:  490:	for (i = 0; i < LEN(size); i++) {
+        6:  491:		cresize(size[i][0], size[i][1]);
+       6*:  492:		CHECK(test_cols() >= 1);
+       6*:  493:		CHECK(test_rows() >= 1);
+       6*:  494:		CHECK_INT(test_cols(), MAX(1, (size[i][0] - 2 * borderpx) / win.cw));
+       6*:  495:		CHECK_INT(test_rows(), MAX(1, (size[i][1] - 2 * borderpx) / win.ch));
+        6:  496:		fillscreen();
+        6:  497:		test_draw();
+        -:  498:	}
+        1:  499:	cresize(w, h);
+        1:  500:	test_draw();
+        1:  501:	XSync(xw.dpy, False);
+       1*:  502:	CHECK_INT(nxerror, 0);
+        1:  503:}
+------------------
+t_reg_x_window_resize:
+        1:  483:TEST(x_window_resize)
+------------------

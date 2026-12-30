@@ -32,6 +32,8 @@ st prints for bad sequences go to build/term_test.log.
 	             c_<commit>_<what>
 	t_color.c    colors and character attributes, 24 bit color
 	t_basic.c    basic coverage of the terminal
+	t_tty.c      the tty: writing to and reading from the program,
+	             resize, hangup, its end, -o and -l
 
 x_test.c includes x.c and is linked with st.c plus the accessors of
 st_access.c. It opens a real window: under xvfb-run if that is installed,
@@ -39,6 +41,7 @@ or on the display named by ST_TEST_DISPLAY, otherwise it is skipped. Some
 font tests skip themselves if the fonts they need are not installed.
 
 	x_basic.c    basic coverage of the window side
+	x_more.c     selections with another client, bell, XEMBED
 
 e2e_test.c starts the st binary of tests/build in a window of its own
 (-w) with a shell script as the program in the terminal, and so covers

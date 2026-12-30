@@ -1,0 +1,2391 @@
+        -:    0:Source:build/x.c
+        -:    0:Graph:build/x_test-x_test.gcno
+        -:    0:Data:build/x_test-x_test.gcda
+        -:    0:Runs:1
+        -:    1:/* See LICENSE for license details. */
+        -:    2:#include <errno.h>
+        -:    3:#include <math.h>
+        -:    4:#include <limits.h>
+        -:    5:#include <locale.h>
+        -:    6:#include <signal.h>
+        -:    7:#include <sys/select.h>
+        -:    8:#include <time.h>
+        -:    9:#include <unistd.h>
+        -:   10:#include <libgen.h>
+        -:   11:#include <X11/Xatom.h>
+        -:   12:#include <X11/Xlib.h>
+        -:   13:#include <X11/cursorfont.h>
+        -:   14:#include <X11/keysym.h>
+        -:   15:#include <X11/Xft/Xft.h>
+        -:   16:#include <hb.h>
+        -:   17:#include <hb-ft.h>
+        -:   18:#include <X11/XKBlib.h>
+        -:   19:
+        -:   20:char *argv0;
+        -:   21:#include "arg.h"
+        -:   22:#include "st.h"
+        -:   23:#include "win.h"
+        -:   24:
+        -:   25:/* types used in config.h */
+        -:   26:typedef struct {
+        -:   27:	uint mod;
+        -:   28:	KeySym keysym;
+        -:   29:	void (*func)(const Arg *);
+        -:   30:	const Arg arg;
+        -:   31:} Shortcut;
+        -:   32:
+        -:   33:typedef struct {
+        -:   34:	uint mod;
+        -:   35:	uint button;
+        -:   36:	void (*func)(const Arg *);
+        -:   37:	const Arg arg;
+        -:   38:	uint  release;
+        -:   39:} MouseShortcut;
+        -:   40:
+        -:   41:typedef struct {
+        -:   42:	KeySym k;
+        -:   43:	uint mask;
+        -:   44:	char *s;
+        -:   45:	/* three-valued logic variables: 0 indifferent, 1 on, -1 off */
+        -:   46:	signed char appkey;    /* application keypad */
+        -:   47:	signed char appcursor; /* application cursor */
+        -:   48:} Key;
+        -:   49:
+        -:   50:/* X modifiers */
+        -:   51:#define XK_ANY_MOD    UINT_MAX
+        -:   52:#define XK_NO_MOD     0
+        -:   53:#define XK_SWITCH_MOD (1<<13|1<<14)
+        -:   54:
+        -:   55:/* function definitions used in config.h */
+        -:   56:static void clipcopy(const Arg *);
+        -:   57:static void clippaste(const Arg *);
+        -:   58:static void numlock(const Arg *);
+        -:   59:static void selpaste(const Arg *);
+        -:   60:static void zoom(const Arg *);
+        -:   61:static void zoomabs(const Arg *);
+        -:   62:static void zoomreset(const Arg *);
+        -:   63:static void ttysend(const Arg *);
+        -:   64:
+        -:   65:/* config.h for applying patches and the configuration. */
+        -:   66:#include "config.h"
+        -:   67:
+        -:   68:/* limits for data controlled by the application inside the terminal */
+        -:   69:#define TITLE_MAX        4096 /* bytes of a window or icon title */
+        -:   70:#define RUNE_MAX         0x10FFFF
+        -:   71:
+        -:   72:/* XEMBED messages */
+        -:   73:#define XEMBED_FOCUS_IN  4
+        -:   74:#define XEMBED_FOCUS_OUT 5
+        -:   75:
+        -:   76:/* macros */
+        -:   77:#define IS_SET(flag)		((win.mode & (flag)) != 0)
+        -:   78:#define TRUERED(x)		(((x) & 0xff0000) >> 8)
+        -:   79:#define TRUEGREEN(x)		(((x) & 0xff00))
+        -:   80:#define TRUEBLUE(x)		(((x) & 0xff) << 8)
+        -:   81:
+        -:   82:typedef XftDraw *Draw;
+        -:   83:typedef XftColor Color;
+        -:   84:typedef XftGlyphFontSpec GlyphFontSpec;
+        -:   85:
+        -:   86:/* Purely graphic info */
+        -:   87:typedef struct {
+        -:   88:	int tw, th; /* tty width and height */
+        -:   89:	int w, h; /* window width and height */
+        -:   90:	int ch; /* char height */
+        -:   91:	int cw; /* char width  */
+        -:   92:	int mode; /* window state/mode flags */
+        -:   93:	int cursor; /* cursor style */
+        -:   94:} TermWindow;
+        -:   95:
+        -:   96:typedef struct {
+        -:   97:	Display *dpy;
+        -:   98:	Colormap cmap;
+        -:   99:	Window win;
+        -:  100:	Drawable buf;
+        -:  101:	GlyphFontSpec *specbuf; /* font spec buffer used for rendering */
+        -:  102:	Atom xembed, wmdeletewin, netwmname, netwmiconname, netwmpid;
+        -:  103:	struct {
+        -:  104:		XIM xim;
+        -:  105:		XIC xic;
+        -:  106:		XPoint spot;
+        -:  107:		XVaNestedList spotlist;
+        -:  108:	} ime;
+        -:  109:	Draw draw;
+        -:  110:	Visual *vis;
+        -:  111:	XSetWindowAttributes attrs;
+        -:  112:	int scr;
+        -:  113:	int isfixed; /* is fixed geometry? */
+        -:  114:	int l, t; /* left and top offset */
+        -:  115:	int gm; /* geometry mask */
+        -:  116:} XWindow;
+        -:  117:
+        -:  118:typedef struct {
+        -:  119:	Atom xtarget;
+        -:  120:	char *primary, *clipboard;
+        -:  121:	struct timespec tclick1;
+        -:  122:	struct timespec tclick2;
+        -:  123:} XSelection;
+        -:  124:
+        -:  125:/* Font structure */
+        -:  126:#define Font Font_
+        -:  127:typedef struct {
+        -:  128:	int height;
+        -:  129:	int width;
+        -:  130:	int ascent;
+        -:  131:	int descent;
+        -:  132:	int badslant;
+        -:  133:	int badweight;
+        -:  134:	short lbearing;
+        -:  135:	short rbearing;
+        -:  136:	XftFont *match;
+        -:  137:	FcFontSet *set;
+        -:  138:	FcPattern *pattern;
+        -:  139:} Font;
+        -:  140:
+        -:  141:/* Drawing Context */
+        -:  142:typedef struct {
+        -:  143:	Color *col;
+        -:  144:	size_t collen;
+        -:  145:	Font font, bfont, ifont, ibfont;
+        -:  146:	GC gc;
+        -:  147:} DC;
+        -:  148:
+        -:  149:static inline ushort sixd_to_16bit(int);
+        -:  150:static int xmakeglyphfontspecs(XftGlyphFontSpec *, const Glyph *, int, int, int);
+        -:  151:static void xdrawglyphfontspecs(const XftGlyphFontSpec *, Glyph, int, int, int);
+        -:  152:static void xdrawglyph(Glyph, int, int);
+        -:  153:static void xclear(int, int, int, int);
+        -:  154:static int xgeommasktogravity(int);
+        -:  155:static int ximopen(Display *);
+        -:  156:static void ximinstantiate(Display *, XPointer, XPointer);
+        -:  157:static void ximdestroy(XIM, XPointer, XPointer);
+        -:  158:static int xicdestroy(XIC, XPointer, XPointer);
+        -:  159:static void xinit(int, int);
+        -:  160:static void cresize(int, int);
+        -:  161:static void xresize(int, int);
+        -:  162:static void xhints(void);
+        -:  163:static int xloadcolor(int, const char *, Color *);
+        -:  164:static int xloadfont(Font *, FcPattern *);
+        -:  165:static void xloadfonts(const char *, double);
+        -:  166:static void xunloadfont(Font *);
+        -:  167:static void xunloadfonts(void);
+        -:  168:static void xsetenv(void);
+        -:  169:static void xseturgency(int);
+        -:  170:static int evcol(XEvent *);
+        -:  171:static int evrow(XEvent *);
+        -:  172:
+        -:  173:static void expose(XEvent *);
+        -:  174:static void visibility(XEvent *);
+        -:  175:static void unmap(XEvent *);
+        -:  176:static void kpress(XEvent *);
+        -:  177:static void cmessage(XEvent *);
+        -:  178:static void resize(XEvent *);
+        -:  179:static void focus(XEvent *);
+        -:  180:static uint buttonmask(uint);
+        -:  181:static int mouseaction(XEvent *, uint);
+        -:  182:static void brelease(XEvent *);
+        -:  183:static void bpress(XEvent *);
+        -:  184:static void bmotion(XEvent *);
+        -:  185:static void propnotify(XEvent *);
+        -:  186:static void selnotify(XEvent *);
+        -:  187:static void selclear_(XEvent *);
+        -:  188:static void selrequest(XEvent *);
+        -:  189:static void setsel(char *, Time);
+        -:  190:static void mousesel(XEvent *, int);
+        -:  191:static void mousereport(XEvent *);
+        -:  192:static char *kmap(KeySym, uint);
+        -:  193:static int match(uint, uint);
+        -:  194:
+        -:  195:static void run(void);
+        -:  196:static void usage(void);
+        -:  197:
+        -:  198:static void (*handler[LASTEvent])(XEvent *) = {
+        -:  199:	[KeyPress] = kpress,
+        -:  200:	[ClientMessage] = cmessage,
+        -:  201:	[ConfigureNotify] = resize,
+        -:  202:	[VisibilityNotify] = visibility,
+        -:  203:	[UnmapNotify] = unmap,
+        -:  204:	[Expose] = expose,
+        -:  205:	[FocusIn] = focus,
+        -:  206:	[FocusOut] = focus,
+        -:  207:	[MotionNotify] = bmotion,
+        -:  208:	[ButtonPress] = bpress,
+        -:  209:	[ButtonRelease] = brelease,
+        -:  210:/*
+        -:  211: * Uncomment if you want the selection to disappear when you select something
+        -:  212: * different in another window.
+        -:  213: */
+        -:  214:/*	[SelectionClear] = selclear_, */
+        -:  215:	[SelectionNotify] = selnotify,
+        -:  216:/*
+        -:  217: * PropertyNotify is only turned on when there is some INCR transfer happening
+        -:  218: * for the selection retrieval.
+        -:  219: */
+        -:  220:	[PropertyNotify] = propnotify,
+        -:  221:	[SelectionRequest] = selrequest,
+        -:  222:};
+        -:  223:
+        -:  224:/* Globals */
+        -:  225:static DC dc;
+        -:  226:static XWindow xw;
+        -:  227:static XSelection xsel;
+        -:  228:static TermWindow win;
+        -:  229:
+        -:  230:/* Font Ring Cache */
+        -:  231:enum {
+        -:  232:	FRC_NORMAL,
+        -:  233:	FRC_ITALIC,
+        -:  234:	FRC_BOLD,
+        -:  235:	FRC_ITALICBOLD,
+        -:  236:	FRC_COLOR = 4,  /* flag: looked up for an emoji sequence */
+        -:  237:	FRC_TEXT = 8    /* flag: looked up for a one cell wide symbol */
+        -:  238:};
+        -:  239:
+        -:  240:typedef struct {
+        -:  241:	XftFont *font;
+        -:  242:	int flags;
+        -:  243:	Rune unicodep;
+        -:  244:} Fontcache;
+        -:  245:
+        -:  246:/* Fontcache is an array now. A new font will be appended to the array. */
+        -:  247:static Fontcache *frc = NULL;
+        -:  248:static int frclen = 0;
+        -:  249:static int frccap = 0;
+        -:  250:/*
+        -:  251: * Runes that no font provides, one bit per rune, for any font and for a
+        -:  252: * color (emoji) or non-color (text) font looked up first. They must not get
+        -:  253: * a font cache entry each: output with many distinct unknown runes would
+        -:  254: * grow the cache, and the linear search through it, without bound.
+        -:  255: */
+        -:  256:enum { MISSING_ANY, MISSING_COLOR, MISSING_TEXT };
+        -:  257:static uchar frcmissing[3][(RUNE_MAX + 1) / 8];
+        -:  258:#define FRC_ISMISSING(k, r) ((r) <= RUNE_MAX && \
+        -:  259:		(frcmissing[k][(r) / 8] & (1 << ((r) % 8))))
+        -:  260:
+        -:  261:/* glyph a grapheme cluster is shaped to, per cluster table index */
+        -:  262:typedef struct {
+        -:  263:	XftFont *font;
+        -:  264:	FT_UInt glyph;
+        -:  265:} Clustercache;
+        -:  266:
+        -:  267:static Clustercache *ccache;
+        -:  268:static uint ccachelen;
+        -:  269:static char *usedfont = NULL;
+        -:  270:static double usedfontsize = 0;
+        -:  271:static double defaultfontsize = 0;
+        -:  272:
+        -:  273:static char *opt_class = NULL;
+        -:  274:static char **opt_cmd  = NULL;
+        -:  275:static char *opt_embed = NULL;
+        -:  276:static char *opt_font  = NULL;
+        -:  277:static char *opt_io    = NULL;
+        -:  278:static char *opt_line  = NULL;
+        -:  279:static char *opt_name  = NULL;
+        -:  280:static char *opt_title = NULL;
+        -:  281:
+        -:  282:static uint buttons; /* bit field of pressed buttons */
+        -:  283:static int cursorblinks = 0;
+        -:  284:
+        -:  285:void
+        2:  286:clipcopy(const Arg *dummy)
+        -:  287:{
+        2:  288:	Atom clipboard;
+        -:  289:
+        2:  290:	free(xsel.clipboard);
+        2:  291:	xsel.clipboard = NULL;
+        -:  292:
+        2:  293:	if (xsel.primary != NULL) {
+        2:  294:		xsel.clipboard = xstrdup(xsel.primary);
+        2:  295:		clipboard = XInternAtom(xw.dpy, "CLIPBOARD", 0);
+        2:  296:		XSetSelectionOwner(xw.dpy, clipboard, xw.win, CurrentTime);
+        -:  297:	}
+        2:  298:}
+        -:  299:
+        -:  300:void
+        4:  301:clippaste(const Arg *dummy)
+        -:  302:{
+        4:  303:	Atom clipboard;
+        -:  304:
+        4:  305:	clipboard = XInternAtom(xw.dpy, "CLIPBOARD", 0);
+        4:  306:	XConvertSelection(xw.dpy, clipboard, xsel.xtarget, clipboard,
+        -:  307:			xw.win, CurrentTime);
+        4:  308:}
+        -:  309:
+        -:  310:void
+       18:  311:selpaste(const Arg *dummy)
+        -:  312:{
+       18:  313:	XConvertSelection(xw.dpy, XA_PRIMARY, xsel.xtarget, XA_PRIMARY,
+        -:  314:			xw.win, CurrentTime);
+       18:  315:}
+        -:  316:
+        -:  317:void
+    #####:  318:numlock(const Arg *dummy)
+        -:  319:{
+    #####:  320:	win.mode ^= MODE_NUMLOCK;
+    #####:  321:}
+        -:  322:
+        -:  323:void
+       27:  324:zoom(const Arg *arg)
+        -:  325:{
+       27:  326:	Arg larg;
+        -:  327:
+       27:  328:	larg.f = usedfontsize + arg->f;
+       27:  329:	zoomabs(&larg);
+       27:  330:}
+        -:  331:
+        -:  332:void
+       29:  333:zoomabs(const Arg *arg)
+        -:  334:{
+       29:  335:	xunloadfonts();
+       29:  336:	xloadfonts(usedfont, arg->f);
+       29:  337:	cresize(0, 0);
+       29:  338:	redraw();
+       29:  339:	xhints();
+       29:  340:}
+        -:  341:
+        -:  342:void
+        2:  343:zoomreset(const Arg *arg)
+        -:  344:{
+        2:  345:	Arg larg;
+        -:  346:
+        2:  347:	if (defaultfontsize > 0) {
+        2:  348:		larg.f = defaultfontsize;
+        2:  349:		zoomabs(&larg);
+        -:  350:	}
+        2:  351:}
+        -:  352:
+        -:  353:void
+        2:  354:ttysend(const Arg *arg)
+        -:  355:{
+        2:  356:	ttywrite(arg->s, strlen(arg->s), 1);
+        2:  357:}
+        -:  358:
+        -:  359:int
+       28:  360:evcol(XEvent *e)
+        -:  361:{
+       28:  362:	int x = e->xbutton.x - borderpx;
+      28*:  363:	LIMIT(x, 0, win.tw - 1);
+       28:  364:	return x / win.cw;
+        -:  365:}
+        -:  366:
+        -:  367:int
+       28:  368:evrow(XEvent *e)
+        -:  369:{
+       28:  370:	int y = e->xbutton.y - borderpx;
+      28*:  371:	LIMIT(y, 0, win.th - 1);
+       28:  372:	return y / win.ch;
+        -:  373:}
+        -:  374:
+        -:  375:void
+        7:  376:mousesel(XEvent *e, int done)
+        -:  377:{
+        7:  378:	int type, seltype = SEL_REGULAR;
+        7:  379:	uint state = e->xbutton.state & ~(Button1Mask | forcemousemod);
+        -:  380:
+       7*:  381:	for (type = 1; type < LEN(selmasks); ++type) {
+        7:  382:		if (match(selmasks[type], state)) {
+        -:  383:			seltype = type;
+        -:  384:			break;
+        -:  385:		}
+        -:  386:	}
+        7:  387:	selextend(evcol(e), evrow(e), seltype, done);
+        7:  388:	if (done)
+        6:  389:		setsel(getsel(), e->xbutton.time);
+        7:  390:}
+        -:  391:
+        -:  392:void
+       15:  393:mousereport(XEvent *e)
+        -:  394:{
+       15:  395:	int len, btn, code;
+       15:  396:	int x = evcol(e), y = evrow(e);
+       15:  397:	int state = e->xbutton.state;
+       15:  398:	char buf[40];
+       15:  399:	static int ox, oy;
+        -:  400:
+       15:  401:	if (e->type == MotionNotify) {
+        5:  402:		if (x == ox && y == oy)
+        4:  403:			return;
+        4:  404:		if (!IS_SET(MODE_MOUSEMOTION) && !IS_SET(MODE_MOUSEMANY))
+        -:  405:			return;
+        -:  406:		/* MODE_MOUSEMOTION: no reporting if no button is pressed */
+        3:  407:		if (IS_SET(MODE_MOUSEMOTION) && buttons == 0)
+        -:  408:			return;
+        -:  409:		/* Set btn to lowest-numbered pressed button, or 12 if no
+        -:  410:		 * buttons are pressed. */
+       13:  411:		for (btn = 1; btn <= 11 && !(buttons & (1<<(btn-1))); btn++)
+        -:  412:			;
+        -:  413:		code = 32;
+        -:  414:	} else {
+       10:  415:		btn = e->xbutton.button;
+        -:  416:		/* Only buttons 1 through 11 can be encoded */
+       10:  417:		if (btn < 1 || btn > 11)
+        -:  418:			return;
+       10:  419:		if (e->type == ButtonRelease) {
+        -:  420:			/* MODE_MOUSEX10: no button release reporting */
+        5:  421:			if (IS_SET(MODE_MOUSEX10))
+        -:  422:				return;
+        -:  423:			/* Don't send release events for the scroll wheel */
+        5:  424:			if (btn == 4 || btn == 5)
+        -:  425:				return;
+        -:  426:		}
+        -:  427:		code = 0;
+        -:  428:	}
+        -:  429:
+       11:  430:	ox = x;
+       11:  431:	oy = y;
+        -:  432:
+        -:  433:	/* Encode btn into code. If no button is pressed for a motion event in
+        -:  434:	 * MODE_MOUSEMANY, then encode it as a release. */
+       11:  435:	if ((!IS_SET(MODE_MOUSESGR) && e->type == ButtonRelease) || btn == 12)
+        2:  436:		code += 3;
+        9:  437:	else if (btn >= 8)
+    #####:  438:		code += 128 + btn - 8;
+        9:  439:	else if (btn >= 4)
+        1:  440:		code += 64 + btn - 4;
+        -:  441:	else
+        8:  442:		code += btn - 1;
+        -:  443:
+       11:  444:	if (!IS_SET(MODE_MOUSEX10)) {
+       11:  445:		code += ((state & ShiftMask  ) ?  4 : 0)
+       11:  446:		      + ((state & Mod1Mask   ) ?  8 : 0) /* meta key: alt */
+       11:  447:		      + ((state & ControlMask) ? 16 : 0);
+        -:  448:	}
+        -:  449:
+       11:  450:	if (IS_SET(MODE_MOUSESGR)) {
+       15:  451:		len = snprintf(buf, sizeof(buf), "\033[<%d;%d;%d%c",
+        -:  452:				code, x+1, y+1,
+        -:  453:				e->type == ButtonRelease ? 'm' : 'M');
+        2:  454:	} else if (x < 223 && y < 223) {
+        2:  455:		len = snprintf(buf, sizeof(buf), "\033[M%c%c%c",
+        -:  456:				32+code, 32+x+1, 32+y+1);
+        -:  457:	} else {
+        -:  458:		return;
+        -:  459:	}
+        -:  460:
+       11:  461:	ttywrite(buf, len, 0);
+        -:  462:}
+        -:  463:
+        -:  464:uint
+       14:  465:buttonmask(uint button)
+        -:  466:{
+       14:  467:	return button == Button1 ? Button1Mask
+       14:  468:	     : button == Button2 ? Button2Mask
+        -:  469:	     : button == Button3 ? Button3Mask
+        -:  470:	     : button == Button4 ? Button4Mask
+        -:  471:	     : button == Button5 ? Button5Mask
+        -:  472:	     : 0;
+        -:  473:}
+        -:  474:
+        -:  475:int
+       14:  476:mouseaction(XEvent *e, uint release)
+        -:  477:{
+       14:  478:	MouseShortcut *ms;
+        -:  479:
+        -:  480:	/* ignore Button<N>mask for Button<N> - it's set on release */
+       14:  481:	uint state = e->xbutton.state & ~buttonmask(e->xbutton.button);
+        -:  482:
+       80:  483:	for (ms = mshortcuts; ms < mshortcuts + LEN(mshortcuts); ms++) {
+       68:  484:		if (ms->release == release &&
+       36:  485:		    ms->button == e->xbutton.button &&
+        4:  486:		    (match(ms->mod, state) ||  /* exact or forced */
+        2:  487:		     match(ms->mod, state & ~forcemousemod))) {
+        2:  488:			ms->func(&(ms->arg));
+        2:  489:			return 1;
+        -:  490:		}
+        -:  491:	}
+        -:  492:
+        -:  493:	return 0;
+        -:  494:}
+        -:  495:
+        -:  496:void
+       13:  497:bpress(XEvent *e)
+        -:  498:{
+       13:  499:	int btn = e->xbutton.button;
+       13:  500:	struct timespec now;
+       13:  501:	int snap;
+        -:  502:
+       13:  503:	if (1 <= btn && btn <= 11)
+       13:  504:		buttons |= 1 << (btn-1);
+        -:  505:
+       13:  506:	if (IS_SET(MODE_MOUSE) && !(e->xbutton.state & forcemousemod)) {
+        5:  507:		mousereport(e);
+       12:  508:		return;
+        -:  509:	}
+        -:  510:
+        8:  511:	if (mouseaction(e, 0))
+        -:  512:		return;
+        -:  513:
+        6:  514:	if (btn == Button1) {
+        -:  515:		/*
+        -:  516:		 * If the user clicks below predefined timeouts specific
+        -:  517:		 * snapping behaviour is exposed.
+        -:  518:		 */
+        6:  519:		clock_gettime(CLOCK_MONOTONIC, &now);
+        6:  520:		if (TIMEDIFF(now, xsel.tclick2) <= tripleclicktimeout) {
+        -:  521:			snap = SNAP_LINE;
+        3:  522:		} else if (TIMEDIFF(now, xsel.tclick1) <= doubleclicktimeout) {
+        -:  523:			snap = SNAP_WORD;
+        -:  524:		} else {
+        2:  525:			snap = 0;
+        -:  526:		}
+        6:  527:		xsel.tclick2 = xsel.tclick1;
+        6:  528:		xsel.tclick1 = now;
+        -:  529:
+        6:  530:		selstart(evcol(e), evrow(e), snap);
+        -:  531:	}
+        -:  532:}
+        -:  533:
+        -:  534:void
+      772:  535:propnotify(XEvent *e)
+        -:  536:{
+      772:  537:	XPropertyEvent *xpev;
+      772:  538:	Atom clipboard = XInternAtom(xw.dpy, "CLIPBOARD", 0);
+        -:  539:
+      772:  540:	xpev = &e->xproperty;
+      772:  541:	if (xpev->state == PropertyNewValue &&
+      385:  542:			(xpev->atom == XA_PRIMARY ||
+        -:  543:			 xpev->atom == clipboard)) {
+      385:  544:		selnotify(e);
+        -:  545:	}
+      772:  546:}
+        -:  547:
+        -:  548:void
+      410:  549:selnotify(XEvent *e)
+        -:  550:{
+      410:  551:	ulong nitems, ofs, rem;
+      410:  552:	int format;
+      410:  553:	size_t len;
+      410:  554:	uchar *data, *last, *repl, *dst;
+      410:  555:	Atom type, incratom, property = None;
+        -:  556:
+      410:  557:	incratom = XInternAtom(xw.dpy, "INCR", 0);
+        -:  558:
+      410:  559:	ofs = 0;
+      410:  560:	if (e->type == SelectionNotify)
+       25:  561:		property = e->xselection.property;
+      385:  562:	else if (e->type == PropertyNotify)
+      385:  563:		property = e->xproperty.atom;
+        -:  564:
+      410:  565:	if (property == None)
+        7:  566:		return;
+        -:  567:
+        -:  568:
+      482:  569:	do {
+      482:  570:		if (XGetWindowProperty(xw.dpy, xw.win, property, ofs,
+        -:  571:					BUFSIZ/4, False, AnyPropertyType,
+        -:  572:					&type, &format, &nitems, &rem,
+        -:  573:					&data)) {
+    #####:  574:			fprintf(stderr, "Clipboard allocation failed\n");
+    #####:  575:			return;
+        -:  576:		}
+        -:  577:
+        -:  578:		/*
+        -:  579:		 * No such property: it was read and deleted already, for
+        -:  580:		 * the PropertyNotify of a transfer in pieces that never
+        -:  581:		 * came to its end. Nothing to paste, and not the empty
+        -:  582:		 * property that ends such a transfer.
+        -:  583:		 */
+      482:  584:		if (type == None)
+        -:  585:			return;
+        -:  586:
+      479:  587:		if (e->type == PropertyNotify && nitems == 0 && rem == 0) {
+        -:  588:			/*
+        -:  589:			 * If there is some PropertyNotify with no data, then
+        -:  590:			 * this is the signal of the selection owner that all
+        -:  591:			 * data has been transferred. We won't need to receive
+        -:  592:			 * PropertyNotify events anymore.
+        -:  593:			 */
+       11:  594:			MODBIT(xw.attrs.event_mask, 0, PropertyChangeMask);
+       11:  595:			XChangeWindowAttributes(xw.dpy, xw.win, CWEventMask,
+        -:  596:					&xw.attrs);
+        -:  597:		}
+        -:  598:
+      479:  599:		if (type == incratom) {
+        -:  600:			/*
+        -:  601:			 * Activate the PropertyNotify events so we receive
+        -:  602:			 * when the selection owner does send us the next
+        -:  603:			 * chunk of data.
+        -:  604:			 */
+       14:  605:			MODBIT(xw.attrs.event_mask, 1, PropertyChangeMask);
+       14:  606:			XChangeWindowAttributes(xw.dpy, xw.win, CWEventMask,
+        -:  607:					&xw.attrs);
+        -:  608:
+        -:  609:			/*
+        -:  610:			 * Deleting the property is the transfer start signal.
+        -:  611:			 */
+       14:  612:			XDeleteProperty(xw.dpy, xw.win, (int)property);
+       14:  613:			XFree(data);
+       14:  614:			continue;
+        -:  615:		}
+        -:  616:
+        -:  617:		/*
+        -:  618:		 * As seen in getsel:
+        -:  619:		 * Line endings are inconsistent in the terminal and GUI world
+        -:  620:		 * copy and pasting. When receiving some selection data,
+        -:  621:		 * replace all '\n' with '\r'.
+        -:  622:		 * FIXME: Fix the computer world.
+        -:  623:		 */
+      465:  624:		repl = data;
+      465:  625:		last = data + nitems * format / 8;
+   125290:  626:		while ((repl = memchr(repl, '\n', last - repl))) {
+   124825:  627:			*repl++ = '\r';
+        -:  628:		}
+        -:  629:
+        -:  630:		/*
+        -:  631:		 * The selection is untrusted: drop control characters
+        -:  632:		 * (ESC in particular), so that pasted data can neither
+        -:  633:		 * terminate bracketed paste mode early with an embedded
+        -:  634:		 * "\033[201~" nor smuggle other control codes into the
+        -:  635:		 * application. TAB and line endings are kept.
+        -:  636:		 *
+        -:  637:		 * Each chunk of an incremental transfer is bracketed on its
+        -:  638:		 * own (as before): a bracket spanning several X events would
+        -:  639:		 * stay open if the selection owner never finishes.
+        -:  640:		 */
+  1248805:  641:		for (repl = dst = data; repl < last; repl++) {
+  1248340:  642:			if ((*repl < 0x20 && *repl != '\t' && *repl != '\r')
+  1248334:  643:					|| *repl == 0x7f)
+        7:  644:				continue;
+  1248333:  645:			*dst++ = *repl;
+        -:  646:		}
+      465:  647:		len = dst - data;
+        -:  648:
+      465:  649:		if (IS_SET(MODE_BRCKTPASTE) && ofs == 0)
+       22:  650:			ttywrite("\033[200~", 6, 0);
+      465:  651:		ttywrite((char *)data, len, 1);
+      465:  652:		if (IS_SET(MODE_BRCKTPASTE) && rem == 0)
+       22:  653:			ttywrite("\033[201~", 6, 0);
+      465:  654:		XFree(data);
+        -:  655:		/* number of 32-bit chunks returned */
+      465:  656:		ofs += nitems * format / 32;
+      479:  657:	} while (rem > 0);
+        -:  658:
+        -:  659:	/*
+        -:  660:	 * Deleting the property again tells the selection owner to send the
+        -:  661:	 * next data chunk in the property.
+        -:  662:	 */
+      403:  663:	XDeleteProperty(xw.dpy, xw.win, (int)property);
+        -:  664:}
+        -:  665:
+        -:  666:void
+    #####:  667:xclipcopy(void)
+        -:  668:{
+    #####:  669:	clipcopy(NULL);
+    #####:  670:}
+        -:  671:
+        -:  672:void
+        1:  673:selclear_(XEvent *e)
+        -:  674:{
+        1:  675:	selclear();
+        1:  676:}
+        -:  677:
+        -:  678:void
+       10:  679:selrequest(XEvent *e)
+        -:  680:{
+       10:  681:	XSelectionRequestEvent *xsre;
+       10:  682:	XSelectionEvent xev;
+       10:  683:	Atom xa_targets, string, clipboard;
+       10:  684:	char *seltext;
+        -:  685:
+       10:  686:	xsre = (XSelectionRequestEvent *) e;
+       10:  687:	xev.type = SelectionNotify;
+       10:  688:	xev.requestor = xsre->requestor;
+       10:  689:	xev.selection = xsre->selection;
+       10:  690:	xev.target = xsre->target;
+       10:  691:	xev.time = xsre->time;
+       10:  692:	if (xsre->property == None)
+        1:  693:		xsre->property = xsre->target;
+        -:  694:
+        -:  695:	/* reject */
+       10:  696:	xev.property = None;
+        -:  697:
+       10:  698:	xa_targets = XInternAtom(xw.dpy, "TARGETS", 0);
+       10:  699:	if (xsre->target == xa_targets) {
+        -:  700:		/* respond with the supported type */
+        1:  701:		string = xsel.xtarget;
+        1:  702:		XChangeProperty(xsre->display, xsre->requestor, xsre->property,
+        -:  703:				XA_ATOM, 32, PropModeReplace,
+        -:  704:				(uchar *) &string, 1);
+        1:  705:		xev.property = xsre->property;
+        9:  706:	} else if (xsre->target == xsel.xtarget || xsre->target == XA_STRING) {
+        -:  707:		/*
+        -:  708:		 * xith XA_STRING non ascii characters may be incorrect in the
+        -:  709:		 * requestor. It is not our problem, use utf8.
+        -:  710:		 */
+        8:  711:		clipboard = XInternAtom(xw.dpy, "CLIPBOARD", 0);
+        8:  712:		if (xsre->selection == XA_PRIMARY) {
+        6:  713:			seltext = xsel.primary;
+        2:  714:		} else if (xsre->selection == clipboard) {
+        2:  715:			seltext = xsel.clipboard;
+        -:  716:		} else {
+    #####:  717:			fprintf(stderr,
+        -:  718:				"Unhandled clipboard selection 0x%lx\n",
+        -:  719:				xsre->selection);
+    #####:  720:			return;
+        -:  721:		}
+        8:  722:		if (seltext != NULL) {
+        8:  723:			XChangeProperty(xsre->display, xsre->requestor,
+        -:  724:					xsre->property, xsre->target,
+        -:  725:					8, PropModeReplace,
+        8:  726:					(uchar *)seltext, strlen(seltext));
+        8:  727:			xev.property = xsre->property;
+        -:  728:		}
+        -:  729:	}
+        -:  730:
+        -:  731:	/* all done, send a notification to the listener */
+       10:  732:	if (!XSendEvent(xsre->display, xsre->requestor, 1, 0, (XEvent *) &xev))
+    #####:  733:		fprintf(stderr, "Error sending SelectionNotify event\n");
+        -:  734:}
+        -:  735:
+        -:  736:void
+       13:  737:setsel(char *str, Time t)
+        -:  738:{
+       13:  739:	if (!str)
+        -:  740:		return;
+        -:  741:
+       12:  742:	free(xsel.primary);
+       12:  743:	xsel.primary = str;
+        -:  744:
+       12:  745:	XSetSelectionOwner(xw.dpy, XA_PRIMARY, xw.win, t);
+       12:  746:	if (XGetSelectionOwner(xw.dpy, XA_PRIMARY) != xw.win)
+        1:  747:		selclear();
+        -:  748:}
+        -:  749:
+        -:  750:void
+        6:  751:xsetsel(char *str)
+        -:  752:{
+        6:  753:	setsel(str, CurrentTime);
+        6:  754:}
+        -:  755:
+        -:  756:void
+       11:  757:brelease(XEvent *e)
+        -:  758:{
+       11:  759:	int btn = e->xbutton.button;
+        -:  760:
+       11:  761:	if (1 <= btn && btn <= 11)
+       11:  762:		buttons &= ~(1 << (btn-1));
+        -:  763:
+       11:  764:	if (IS_SET(MODE_MOUSE) && !(e->xbutton.state & forcemousemod)) {
+        5:  765:		mousereport(e);
+        5:  766:		return;
+        -:  767:	}
+        -:  768:
+        6:  769:	if (mouseaction(e, 1))
+        -:  770:		return;
+        6:  771:	if (btn == Button1)
+        6:  772:		mousesel(e, 1);
+        -:  773:}
+        -:  774:
+        -:  775:void
+        6:  776:bmotion(XEvent *e)
+        -:  777:{
+        6:  778:	if (IS_SET(MODE_MOUSE) && !(e->xbutton.state & forcemousemod)) {
+        5:  779:		mousereport(e);
+        5:  780:		return;
+        -:  781:	}
+        -:  782:
+        1:  783:	mousesel(e, 0);
+        -:  784:}
+        -:  785:
+        -:  786:void
+       37:  787:cresize(int width, int height)
+        -:  788:{
+       37:  789:	int col, row;
+        -:  790:
+       37:  791:	if (width != 0)
+        7:  792:		win.w = width;
+       37:  793:	if (height != 0)
+        7:  794:		win.h = height;
+        -:  795:
+       37:  796:	col = (win.w - 2 * borderpx) / win.cw;
+       37:  797:	row = (win.h - 2 * borderpx) / win.ch;
+       37:  798:	col = MAX(1, col);
+       37:  799:	row = MAX(1, row);
+        -:  800:
+       37:  801:	tresize(col, row);
+       37:  802:	xresize(col, row);
+       37:  803:	ttyresize(win.tw, win.th);
+       37:  804:}
+        -:  805:
+        -:  806:void
+       37:  807:xresize(int col, int row)
+        -:  808:{
+       37:  809:	win.tw = col * win.cw;
+       37:  810:	win.th = row * win.ch;
+        -:  811:
+       37:  812:	XFreePixmap(xw.dpy, xw.buf);
+       74:  813:	xw.buf = XCreatePixmap(xw.dpy, xw.win, win.w, win.h,
+       37:  814:			DefaultDepth(xw.dpy, xw.scr));
+       37:  815:	XftDrawChange(xw.draw, xw.buf);
+       37:  816:	xclear(0, 0, win.w, win.h);
+        -:  817:
+        -:  818:	/* resize to new width */
+       37:  819:	xw.specbuf = xrealloc(xw.specbuf, col * sizeof(GlyphFontSpec));
+       37:  820:}
+        -:  821:
+        -:  822:ushort
+    40824:  823:sixd_to_16bit(int x)
+        -:  824:{
+    34020:  825:	return x == 0 ? 0 : 0x3737 + 0x2828 * x;
+        -:  826:}
+        -:  827:
+        -:  828:int
+    16386:  829:xloadcolor(int i, const char *name, Color *ncolor)
+        -:  830:{
+    16386:  831:	XRenderColor color = { .alpha = 0xffff };
+        -:  832:
+    16386:  833:	if (!name) {
+    16382:  834:		if (BETWEEN(i, 16, 255)) { /* 256 color */
+    15120:  835:			if (i < 6*6*6+16) { /* same colors as xterm */
+    13608:  836:				color.red   = sixd_to_16bit( ((i-16)/36)%6 );
+    13608:  837:				color.green = sixd_to_16bit( ((i-16)/6) %6 );
+    24948:  838:				color.blue  = sixd_to_16bit( ((i-16)/1) %6 );
+        -:  839:			} else { /* greyscale */
+     1512:  840:				color.red = 0x0808 + 0x0a0a * (i - (6*6*6+16));
+     1512:  841:				color.green = color.blue = color.red;
+        -:  842:			}
+    15120:  843:			return XftColorAllocValue(xw.dpy, xw.vis,
+        -:  844:			                          xw.cmap, &color, ncolor);
+        -:  845:		} else
+     1262:  846:			name = colorname[i];
+        -:  847:	}
+        -:  848:
+     1266:  849:	return XftColorAllocName(xw.dpy, xw.vis, xw.cmap, name, ncolor);
+        -:  850:}
+        -:  851:
+        -:  852:void
+       63:  853:xloadcols(void)
+        -:  854:{
+       63:  855:	int i;
+       63:  856:	static int loaded;
+       63:  857:	Color *cp;
+        -:  858:
+       63:  859:	if (loaded) {
+    16182:  860:		for (cp = dc.col; cp < &dc.col[dc.collen]; ++cp)
+    16120:  861:			XftColorFree(xw.dpy, xw.vis, xw.cmap, cp);
+        -:  862:	} else {
+        1:  863:		dc.collen = MAX(LEN(colorname), 256);
+        1:  864:		dc.col = xmalloc(dc.collen * sizeof(Color));
+        -:  865:	}
+        -:  866:
+    16443:  867:	for (i = 0; i < dc.collen; i++)
+    16380:  868:		if (!xloadcolor(i, NULL, &dc.col[i])) {
+    #####:  869:			if (colorname[i])
+    #####:  870:				die("could not allocate color '%s'\n", colorname[i]);
+        -:  871:			else
+    #####:  872:				die("could not allocate color %d\n", i);
+        -:  873:		}
+       63:  874:	loaded = 1;
+       63:  875:}
+        -:  876:
+        -:  877:int
+        5:  878:xgetcolor(int x, unsigned char *r, unsigned char *g, unsigned char *b)
+        -:  879:{
+        5:  880:	if (!BETWEEN(x, 0, dc.collen - 1))
+        -:  881:		return 1;
+        -:  882:
+        3:  883:	*r = dc.col[x].color.red >> 8;
+        3:  884:	*g = dc.col[x].color.green >> 8;
+        3:  885:	*b = dc.col[x].color.blue >> 8;
+        -:  886:
+        3:  887:	return 0;
+        -:  888:}
+        -:  889:
+        -:  890:int
+        9:  891:xsetcolorname(int x, const char *name)
+        -:  892:{
+        9:  893:	Color ncolor;
+        -:  894:
+        9:  895:	if (!BETWEEN(x, 0, dc.collen - 1))
+        -:  896:		return 1;
+        -:  897:
+        6:  898:	if (!xloadcolor(x, name, &ncolor))
+        -:  899:		return 1;
+        -:  900:
+        4:  901:	XftColorFree(xw.dpy, xw.vis, xw.cmap, &dc.col[x]);
+        4:  902:	dc.col[x] = ncolor;
+        -:  903:
+        4:  904:	return 0;
+        -:  905:}
+        -:  906:
+        -:  907:/*
+        -:  908: * Absolute coordinates.
+        -:  909: */
+        -:  910:void
+     7834:  911:xclear(int x1, int y1, int x2, int y2)
+        -:  912:{
+    15668:  913:	XftDrawRect(xw.draw,
+     7834:  914:			&dc.col[IS_SET(MODE_REVERSE)? defaultfg : defaultbg],
+     7834:  915:			x1, y1, x2-x1, y2-y1);
+     7834:  916:}
+        -:  917:
+        -:  918:void
+       30:  919:xhints(void)
+        -:  920:{
+       30:  921:	XClassHint class = {opt_name ? opt_name : termname,
+       30:  922:	                    opt_class ? opt_class : termname};
+       30:  923:	XWMHints wm = {.flags = InputHint, .input = 1};
+       30:  924:	XSizeHints *sizeh;
+        -:  925:
+       30:  926:	sizeh = XAllocSizeHints();
+        -:  927:
+       30:  928:	sizeh->flags = PSize | PResizeInc | PBaseSize | PMinSize;
+       30:  929:	sizeh->height = win.h;
+       30:  930:	sizeh->width = win.w;
+       30:  931:	sizeh->height_inc = win.ch;
+       30:  932:	sizeh->width_inc = win.cw;
+       30:  933:	sizeh->base_height = 2 * borderpx;
+       30:  934:	sizeh->base_width = 2 * borderpx;
+       30:  935:	sizeh->min_height = win.ch + 2 * borderpx;
+       30:  936:	sizeh->min_width = win.cw + 2 * borderpx;
+       30:  937:	if (xw.isfixed) {
+    #####:  938:		sizeh->flags |= PMaxSize;
+    #####:  939:		sizeh->min_width = sizeh->max_width = win.w;
+    #####:  940:		sizeh->min_height = sizeh->max_height = win.h;
+        -:  941:	}
+       30:  942:	if (xw.gm & (XValue|YValue)) {
+    #####:  943:		sizeh->flags |= USPosition | PWinGravity;
+    #####:  944:		sizeh->x = xw.l;
+    #####:  945:		sizeh->y = xw.t;
+    #####:  946:		sizeh->win_gravity = xgeommasktogravity(xw.gm);
+        -:  947:	}
+        -:  948:
+       30:  949:	XSetWMProperties(xw.dpy, xw.win, NULL, NULL, NULL, 0, sizeh, &wm,
+        -:  950:			&class);
+       30:  951:	XFree(sizeh);
+       30:  952:}
+        -:  953:
+        -:  954:int
+        6:  955:xgeommasktogravity(int mask)
+        -:  956:{
+        6:  957:	switch (mask & (XNegative|YNegative)) {
+        -:  958:	case 0:
+        -:  959:		return NorthWestGravity;
+        2:  960:	case XNegative:
+        2:  961:		return NorthEastGravity;
+        1:  962:	case YNegative:
+        1:  963:		return SouthWestGravity;
+        -:  964:	}
+        -:  965:
+        1:  966:	return SouthEastGravity;
+        -:  967:}
+        -:  968:
+        -:  969:int
+      124:  970:xloadfont(Font *f, FcPattern *pattern)
+        -:  971:{
+      124:  972:	FcPattern *configured;
+      124:  973:	FcPattern *match;
+      124:  974:	FcResult result;
+      124:  975:	XGlyphInfo extents;
+      124:  976:	int wantattr, haveattr;
+        -:  977:
+        -:  978:	/*
+        -:  979:	 * Manually configure instead of calling XftMatchFont
+        -:  980:	 * so that we can use the configured pattern for
+        -:  981:	 * "missing glyph" lookups.
+        -:  982:	 */
+      124:  983:	configured = FcPatternDuplicate(pattern);
+      124:  984:	if (!configured)
+        -:  985:		return 1;
+        -:  986:
+      124:  987:	FcConfigSubstitute(NULL, configured, FcMatchPattern);
+      124:  988:	XftDefaultSubstitute(xw.dpy, xw.scr, configured);
+        -:  989:
+      124:  990:	match = FcFontMatch(NULL, configured, &result);
+      124:  991:	if (!match) {
+    #####:  992:		FcPatternDestroy(configured);
+    #####:  993:		return 1;
+        -:  994:	}
+        -:  995:
+      124:  996:	if (!(f->match = XftFontOpenPattern(xw.dpy, match))) {
+    #####:  997:		FcPatternDestroy(configured);
+    #####:  998:		FcPatternDestroy(match);
+    #####:  999:		return 1;
+        -: 1000:	}
+        -: 1001:
+      124: 1002:	if ((XftPatternGetInteger(pattern, "slant", 0, &wantattr) ==
+        -: 1003:	    XftResultMatch)) {
+        -: 1004:		/*
+        -: 1005:		 * Check if xft was unable to find a font with the appropriate
+        -: 1006:		 * slant but gave us one anyway. Try to mitigate.
+        -: 1007:		 */
+       93: 1008:		if ((XftPatternGetInteger(f->match->pattern, "slant", 0,
+       93: 1009:		    &haveattr) != XftResultMatch) || haveattr < wantattr) {
+    #####: 1010:			f->badslant = 1;
+    #####: 1011:			fputs("font slant does not match\n", stderr);
+        -: 1012:		}
+        -: 1013:	}
+        -: 1014:
+      124: 1015:	if ((XftPatternGetInteger(pattern, "weight", 0, &wantattr) ==
+        -: 1016:	    XftResultMatch)) {
+       62: 1017:		if ((XftPatternGetInteger(f->match->pattern, "weight", 0,
+       62: 1018:		    &haveattr) != XftResultMatch) || haveattr != wantattr) {
+    #####: 1019:			f->badweight = 1;
+    #####: 1020:			fputs("font weight does not match\n", stderr);
+        -: 1021:		}
+        -: 1022:	}
+        -: 1023:
+      124: 1024:	XftTextExtentsUtf8(xw.dpy, f->match,
+        -: 1025:		(const FcChar8 *) ascii_printable,
+      124: 1026:		strlen(ascii_printable), &extents);
+        -: 1027:
+      124: 1028:	f->set = NULL;
+      124: 1029:	f->pattern = configured;
+        -: 1030:
+      124: 1031:	f->ascent = f->match->ascent;
+      124: 1032:	f->descent = f->match->descent;
+      124: 1033:	f->lbearing = 0;
+      124: 1034:	f->rbearing = f->match->max_advance_width;
+        -: 1035:
+      124: 1036:	f->height = f->ascent + f->descent;
+      124: 1037:	f->width = DIVCEIL(extents.xOff, strlen(ascii_printable));
+        -: 1038:
+      124: 1039:	return 0;
+        -: 1040:}
+        -: 1041:
+        -: 1042:void
+       31: 1043:xloadfonts(const char *fontstr, double fontsize)
+        -: 1044:{
+       31: 1045:	FcPattern *pattern;
+       31: 1046:	double fontval;
+        -: 1047:
+       31: 1048:	if (fontstr[0] == '-')
+    #####: 1049:		pattern = XftXlfdParse(fontstr, False, False);
+        -: 1050:	else
+       31: 1051:		pattern = FcNameParse((const FcChar8 *)fontstr);
+        -: 1052:
+       31: 1053:	if (!pattern)
+    #####: 1054:		die("can't open font %s\n", fontstr);
+        -: 1055:
+       31: 1056:	if (fontsize > 1) {
+       29: 1057:		FcPatternDel(pattern, FC_PIXEL_SIZE);
+       29: 1058:		FcPatternDel(pattern, FC_SIZE);
+       29: 1059:		FcPatternAddDouble(pattern, FC_PIXEL_SIZE, (double)fontsize);
+       29: 1060:		usedfontsize = fontsize;
+        -: 1061:	} else {
+        2: 1062:		if (FcPatternGetDouble(pattern, FC_PIXEL_SIZE, 0, &fontval) ==
+        -: 1063:				FcResultMatch) {
+        2: 1064:			usedfontsize = fontval;
+    #####: 1065:		} else if (FcPatternGetDouble(pattern, FC_SIZE, 0, &fontval) ==
+        -: 1066:				FcResultMatch) {
+    #####: 1067:			usedfontsize = -1;
+        -: 1068:		} else {
+        -: 1069:			/*
+        -: 1070:			 * Default font size is 12, if none given. This is to
+        -: 1071:			 * have a known usedfontsize value.
+        -: 1072:			 */
+    #####: 1073:			FcPatternAddDouble(pattern, FC_PIXEL_SIZE, 12);
+    #####: 1074:			usedfontsize = 12;
+        -: 1075:		}
+        2: 1076:		defaultfontsize = usedfontsize;
+        -: 1077:	}
+        -: 1078:
+       31: 1079:	if (xloadfont(&dc.font, pattern))
+    #####: 1080:		die("can't open font %s\n", fontstr);
+        -: 1081:
+       31: 1082:	if (usedfontsize < 0) {
+    #####: 1083:		FcPatternGetDouble(dc.font.match->pattern,
+        -: 1084:		                   FC_PIXEL_SIZE, 0, &fontval);
+    #####: 1085:		usedfontsize = fontval;
+    #####: 1086:		if (fontsize == 0)
+    #####: 1087:			defaultfontsize = fontval;
+        -: 1088:	}
+        -: 1089:
+        -: 1090:	/* Setting character width and height. */
+       31: 1091:	win.cw = ceilf(dc.font.width * cwscale);
+       31: 1092:	win.ch = ceilf(dc.font.height * chscale);
+        -: 1093:
+       31: 1094:	FcPatternDel(pattern, FC_SLANT);
+       31: 1095:	FcPatternAddInteger(pattern, FC_SLANT, FC_SLANT_ITALIC);
+       31: 1096:	if (xloadfont(&dc.ifont, pattern))
+    #####: 1097:		die("can't open font %s\n", fontstr);
+        -: 1098:
+       31: 1099:	FcPatternDel(pattern, FC_WEIGHT);
+       31: 1100:	FcPatternAddInteger(pattern, FC_WEIGHT, FC_WEIGHT_BOLD);
+       31: 1101:	if (xloadfont(&dc.ibfont, pattern))
+    #####: 1102:		die("can't open font %s\n", fontstr);
+        -: 1103:
+       31: 1104:	FcPatternDel(pattern, FC_SLANT);
+       31: 1105:	FcPatternAddInteger(pattern, FC_SLANT, FC_SLANT_ROMAN);
+       31: 1106:	if (xloadfont(&dc.bfont, pattern))
+    #####: 1107:		die("can't open font %s\n", fontstr);
+        -: 1108:
+       31: 1109:	FcPatternDestroy(pattern);
+       31: 1110:}
+        -: 1111:
+        -: 1112:void
+      120: 1113:xunloadfont(Font *f)
+        -: 1114:{
+      120: 1115:	XftFontClose(xw.dpy, f->match);
+      120: 1116:	FcPatternDestroy(f->pattern);
+      120: 1117:	if (f->set)
+       29: 1118:		FcFontSetDestroy(f->set);
+      120: 1119:}
+        -: 1120:
+        -: 1121:void
+       30: 1122:xunloadfonts(void)
+        -: 1123:{
+        -: 1124:	/* Free the loaded fonts in the font cache.  */
+       89: 1125:	while (frclen > 0)
+       59: 1126:		XftFontClose(xw.dpy, frc[--frclen].font);
+       30: 1127:	memset(frcmissing, 0, sizeof(frcmissing));
+        -: 1128:	/* the cached font pointers are stale now */
+       30: 1129:	if (ccachelen)
+       29: 1130:		memset(ccache, 0, ccachelen * sizeof(Clustercache));
+        -: 1131:
+       30: 1132:	xunloadfont(&dc.font);
+       30: 1133:	xunloadfont(&dc.bfont);
+       30: 1134:	xunloadfont(&dc.ifont);
+       30: 1135:	xunloadfont(&dc.ibfont);
+       30: 1136:}
+        -: 1137:
+        -: 1138:int
+        1: 1139:ximopen(Display *dpy)
+        -: 1140:{
+        1: 1141:	XIMCallback imdestroy = { .client_data = NULL, .callback = ximdestroy };
+        1: 1142:	XICCallback icdestroy = { .client_data = NULL, .callback = xicdestroy };
+        -: 1143:
+        1: 1144:	xw.ime.xim = XOpenIM(xw.dpy, NULL, NULL, NULL);
+        1: 1145:	if (xw.ime.xim == NULL)
+        -: 1146:		return 0;
+        -: 1147:
+        1: 1148:	if (XSetIMValues(xw.ime.xim, XNDestroyCallback, &imdestroy, NULL))
+    #####: 1149:		fprintf(stderr, "XSetIMValues: "
+        -: 1150:		                "Could not set XNDestroyCallback.\n");
+        -: 1151:
+        1: 1152:	xw.ime.spotlist = XVaCreateNestedList(0, XNSpotLocation, &xw.ime.spot,
+        -: 1153:	                                      NULL);
+        -: 1154:
+        1: 1155:	if (xw.ime.xic == NULL) {
+        1: 1156:		xw.ime.xic = XCreateIC(xw.ime.xim, XNInputStyle,
+        -: 1157:		                       XIMPreeditNothing | XIMStatusNothing,
+        -: 1158:		                       XNClientWindow, xw.win,
+        -: 1159:		                       XNDestroyCallback, &icdestroy,
+        -: 1160:		                       NULL);
+        -: 1161:	}
+        1: 1162:	if (xw.ime.xic == NULL)
+    #####: 1163:		fprintf(stderr, "XCreateIC: Could not create input context.\n");
+        -: 1164:
+        -: 1165:	return 1;
+        -: 1166:}
+        -: 1167:
+        -: 1168:void
+    #####: 1169:ximinstantiate(Display *dpy, XPointer client, XPointer call)
+        -: 1170:{
+    #####: 1171:	if (ximopen(dpy))
+    #####: 1172:		XUnregisterIMInstantiateCallback(xw.dpy, NULL, NULL, NULL,
+        -: 1173:		                                 ximinstantiate, NULL);
+    #####: 1174:}
+        -: 1175:
+        -: 1176:void
+    #####: 1177:ximdestroy(XIM xim, XPointer client, XPointer call)
+        -: 1178:{
+    #####: 1179:	xw.ime.xim = NULL;
+    #####: 1180:	XRegisterIMInstantiateCallback(xw.dpy, NULL, NULL, NULL,
+        -: 1181:	                               ximinstantiate, NULL);
+    #####: 1182:	XFree(xw.ime.spotlist);
+    #####: 1183:}
+        -: 1184:
+        -: 1185:int
+    #####: 1186:xicdestroy(XIC xim, XPointer client, XPointer call)
+        -: 1187:{
+    #####: 1188:	xw.ime.xic = NULL;
+    #####: 1189:	return 1;
+        -: 1190:}
+        -: 1191:
+        -: 1192:/*
+        -: 1193: * The default Xlib error handler exits. Requests built from data of the
+        -: 1194: * application inside the terminal (glyphs, titles, colors) can fail; losing
+        -: 1195: * the shell and everything running in it is worse than a missing glyph.
+        -: 1196: */
+        -: 1197:static int
+        3: 1198:xerror(Display *dpy, XErrorEvent *ev)
+        -: 1199:{
+        3: 1200:	char msg[128];
+        -: 1201:
+        3: 1202:	XGetErrorText(dpy, ev->error_code, msg, sizeof(msg));
+        3: 1203:	fprintf(stderr, "X error ignored: %s (request %d.%d)\n",
+        3: 1204:			msg, ev->request_code, ev->minor_code);
+        3: 1205:	return 0;
+        -: 1206:}
+        -: 1207:
+        -: 1208:void
+        1: 1209:xinit(int cols, int rows)
+        -: 1210:{
+        1: 1211:	XGCValues gcvalues;
+        1: 1212:	Cursor cursor;
+        1: 1213:	Window parent, root;
+        1: 1214:	pid_t thispid = getpid();
+        1: 1215:	XColor xmousefg, xmousebg;
+        -: 1216:
+        1: 1217:	if (!(xw.dpy = XOpenDisplay(NULL)))
+    #####: 1218:		die("can't open display\n");
+        1: 1219:	XSetErrorHandler(xerror);
+        1: 1220:	xw.scr = XDefaultScreen(xw.dpy);
+        1: 1221:	xw.vis = XDefaultVisual(xw.dpy, xw.scr);
+        -: 1222:
+        -: 1223:	/* font */
+        1: 1224:	if (!FcInit())
+    #####: 1225:		die("could not init fontconfig.\n");
+        -: 1226:
+        1: 1227:	usedfont = (opt_font == NULL)? font : opt_font;
+        1: 1228:	xloadfonts(usedfont, 0);
+        -: 1229:
+        -: 1230:	/* colors */
+        1: 1231:	xw.cmap = XDefaultColormap(xw.dpy, xw.scr);
+        1: 1232:	xloadcols();
+        -: 1233:
+        -: 1234:	/* adjust fixed window geometry */
+        1: 1235:	win.w = 2 * borderpx + cols * win.cw;
+        1: 1236:	win.h = 2 * borderpx + rows * win.ch;
+        1: 1237:	if (xw.gm & XNegative)
+    #####: 1238:		xw.l += DisplayWidth(xw.dpy, xw.scr) - win.w - 2;
+        1: 1239:	if (xw.gm & YNegative)
+    #####: 1240:		xw.t += DisplayHeight(xw.dpy, xw.scr) - win.h - 2;
+        -: 1241:
+        -: 1242:	/* Events */
+        1: 1243:	xw.attrs.background_pixel = dc.col[defaultbg].pixel;
+        1: 1244:	xw.attrs.border_pixel = dc.col[defaultbg].pixel;
+        1: 1245:	xw.attrs.bit_gravity = NorthWestGravity;
+        1: 1246:	xw.attrs.event_mask = FocusChangeMask | KeyPressMask | KeyReleaseMask
+        -: 1247:		| ExposureMask | VisibilityChangeMask | StructureNotifyMask
+        -: 1248:		| ButtonMotionMask | ButtonPressMask | ButtonReleaseMask;
+        1: 1249:	xw.attrs.colormap = xw.cmap;
+        -: 1250:
+        1: 1251:	root = XRootWindow(xw.dpy, xw.scr);
+       1*: 1252:	if (!(opt_embed && (parent = strtol(opt_embed, NULL, 0))))
+        -: 1253:		parent = root;
+        1: 1254:	xw.win = XCreateWindow(xw.dpy, root, xw.l, xw.t,
+        1: 1255:			win.w, win.h, 0, XDefaultDepth(xw.dpy, xw.scr), InputOutput,
+        -: 1256:			xw.vis, CWBackPixel | CWBorderPixel | CWBitGravity
+        -: 1257:			| CWEventMask | CWColormap, &xw.attrs);
+        1: 1258:	if (parent != root)
+    #####: 1259:		XReparentWindow(xw.dpy, xw.win, parent, xw.l, xw.t);
+        -: 1260:
+        1: 1261:	memset(&gcvalues, 0, sizeof(gcvalues));
+        1: 1262:	gcvalues.graphics_exposures = False;
+        1: 1263:	dc.gc = XCreateGC(xw.dpy, xw.win, GCGraphicsExposures,
+        -: 1264:			&gcvalues);
+        2: 1265:	xw.buf = XCreatePixmap(xw.dpy, xw.win, win.w, win.h,
+        1: 1266:			DefaultDepth(xw.dpy, xw.scr));
+        1: 1267:	XSetForeground(xw.dpy, dc.gc, dc.col[defaultbg].pixel);
+        1: 1268:	XFillRectangle(xw.dpy, xw.buf, dc.gc, 0, 0, win.w, win.h);
+        -: 1269:
+        -: 1270:	/* font spec buffer */
+        1: 1271:	xw.specbuf = xmalloc(cols * sizeof(GlyphFontSpec));
+        -: 1272:
+        -: 1273:	/* Xft rendering context */
+        1: 1274:	xw.draw = XftDrawCreate(xw.dpy, xw.buf, xw.vis, xw.cmap);
+        -: 1275:
+        -: 1276:	/* input methods */
+        1: 1277:	if (!ximopen(xw.dpy)) {
+    #####: 1278:		XRegisterIMInstantiateCallback(xw.dpy, NULL, NULL, NULL,
+        -: 1279:	                                       ximinstantiate, NULL);
+        -: 1280:	}
+        -: 1281:
+        -: 1282:	/* white cursor, black outline */
+        1: 1283:	cursor = XCreateFontCursor(xw.dpy, mouseshape);
+        1: 1284:	XDefineCursor(xw.dpy, xw.win, cursor);
+        -: 1285:
+        1: 1286:	if (XParseColor(xw.dpy, xw.cmap, colorname[mousefg], &xmousefg) == 0) {
+    #####: 1287:		xmousefg.red   = 0xffff;
+    #####: 1288:		xmousefg.green = 0xffff;
+    #####: 1289:		xmousefg.blue  = 0xffff;
+        -: 1290:	}
+        -: 1291:
+        1: 1292:	if (XParseColor(xw.dpy, xw.cmap, colorname[mousebg], &xmousebg) == 0) {
+    #####: 1293:		xmousebg.red   = 0x0000;
+    #####: 1294:		xmousebg.green = 0x0000;
+    #####: 1295:		xmousebg.blue  = 0x0000;
+        -: 1296:	}
+        -: 1297:
+        1: 1298:	XRecolorCursor(xw.dpy, cursor, &xmousefg, &xmousebg);
+        -: 1299:
+        1: 1300:	xw.xembed = XInternAtom(xw.dpy, "_XEMBED", False);
+        1: 1301:	xw.wmdeletewin = XInternAtom(xw.dpy, "WM_DELETE_WINDOW", False);
+        1: 1302:	xw.netwmname = XInternAtom(xw.dpy, "_NET_WM_NAME", False);
+        1: 1303:	xw.netwmiconname = XInternAtom(xw.dpy, "_NET_WM_ICON_NAME", False);
+        1: 1304:	XSetWMProtocols(xw.dpy, xw.win, &xw.wmdeletewin, 1);
+        -: 1305:
+        1: 1306:	xw.netwmpid = XInternAtom(xw.dpy, "_NET_WM_PID", False);
+        1: 1307:	XChangeProperty(xw.dpy, xw.win, xw.netwmpid, XA_CARDINAL, 32,
+        -: 1308:			PropModeReplace, (uchar *)&thispid, 1);
+        -: 1309:
+        1: 1310:	win.mode = MODE_NUMLOCK;
+        1: 1311:	resettitle();
+        1: 1312:	xhints();
+        1: 1313:	XMapWindow(xw.dpy, xw.win);
+        1: 1314:	XSync(xw.dpy, False);
+        -: 1315:
+        1: 1316:	clock_gettime(CLOCK_MONOTONIC, &xsel.tclick1);
+        1: 1317:	clock_gettime(CLOCK_MONOTONIC, &xsel.tclick2);
+        1: 1318:	xsel.primary = NULL;
+        1: 1319:	xsel.clipboard = NULL;
+        1: 1320:	xsel.xtarget = XInternAtom(xw.dpy, "UTF8_STRING", 0);
+        1: 1321:	if (xsel.xtarget == None)
+    #####: 1322:		xsel.xtarget = XA_STRING;
+        1: 1323:}
+        -: 1324:
+        -: 1325:/* variation selector 16, ZWJ, keycap, skin tone, flag or tag sequence */
+        -: 1326:static int
+    17338: 1327:isemojicluster(const Rune *cp, int n)
+        -: 1328:{
+    17338: 1329:	int i;
+        -: 1330:
+    17338: 1331:	if (BETWEEN(cp[0], 0x1F1E6, 0x1F1FF))
+        -: 1332:		return 1;
+    26006: 1333:	for (i = 1; i < n; i++) {
+    17338: 1334:		if (cp[i] == 0xFE0F || cp[i] == 0x200D || cp[i] == 0x20E3 ||
+    17336: 1335:		    BETWEEN(cp[i], 0x1F3FB, 0x1F3FF) ||
+     8668: 1336:		    BETWEEN(cp[i], 0xE0020, 0xE007F))
+        -: 1337:			return 1;
+        -: 1338:	}
+        -: 1339:	return 0;
+        -: 1340:}
+        -: 1341:
+        -: 1342:/* cluster table index idx holds a new cluster: forget its shaped glyph */
+        -: 1343:void
+        5: 1344:xclusterchanged(uint idx)
+        -: 1345:{
+        5: 1346:	if (idx < ccachelen)
+        2: 1347:		ccache[idx].font = NULL;
+        5: 1348:}
+        -: 1349:
+        -: 1350:/*
+        -: 1351: * Glyph of font for a whole grapheme cluster: the cluster is shaped, and if
+        -: 1352: * the font combines it into a single glyph (emoji sequence, precomposed
+        -: 1353: * accented letter) that glyph is used, otherwise the glyph of the first
+        -: 1354: * code point (fallback).
+        -: 1355: */
+        -: 1356:static FT_UInt
+    17338: 1357:xclusterglyph(XftFont *font, Rune u, const Rune *cp, int n, FT_UInt fallback)
+        -: 1358:{
+    17338: 1359:	uint idx = CLUSTER_IDX(u), len;
+    17338: 1360:	hb_glyph_info_t *info;
+    17338: 1361:	hb_buffer_t *buf;
+    17338: 1362:	hb_font_t *hbfont;
+    17338: 1363:	FT_Face face;
+    17338: 1364:	FT_UInt glyph = fallback;
+        -: 1365:
+    17338: 1366:	if (idx >= CLUSTER_MAX)
+        -: 1367:		return fallback;
+    17338: 1368:	if (idx >= ccachelen) {
+        3: 1369:		len = MIN(MAX(idx + 1, ccachelen * 2), CLUSTER_MAX);
+        3: 1370:		ccache = xrealloc(ccache, len * sizeof(Clustercache));
+        3: 1371:		memset(ccache + ccachelen, 0,
+        3: 1372:				(len - ccachelen) * sizeof(Clustercache));
+        3: 1373:		ccachelen = len;
+        -: 1374:	}
+    17338: 1375:	if (ccache[idx].font == font)
+    17188: 1376:		return ccache[idx].glyph;
+        -: 1377:
+      150: 1378:	if ((face = XftLockFace(font))) {
+      150: 1379:		hbfont = hb_ft_font_create(face, NULL);
+      150: 1380:		buf = hb_buffer_create();
+      150: 1381:		hb_buffer_add_codepoints(buf, cp, n, 0, n);
+      150: 1382:		hb_buffer_guess_segment_properties(buf);
+      150: 1383:		hb_shape(hbfont, buf, NULL, 0);
+      150: 1384:		info = hb_buffer_get_glyph_infos(buf, &len);
+      150: 1385:		if (len == 1 && info[0].codepoint)
+      150: 1386:			glyph = info[0].codepoint;
+      150: 1387:		hb_buffer_destroy(buf);
+      150: 1388:		hb_font_destroy(hbfont);
+      150: 1389:		XftUnlockFace(font);
+        -: 1390:	}
+        -: 1391:
+      150: 1392:	ccache[idx].font = font;
+      150: 1393:	ccache[idx].glyph = glyph;
+      150: 1394:	return glyph;
+        -: 1395:}
+        -: 1396:
+        -: 1397:int
+     2632: 1398:xmakeglyphfontspecs(XftGlyphFontSpec *specs, const Glyph *glyphs, int len, int x, int y)
+        -: 1399:{
+     2632: 1400:	float winx = borderpx + x * win.cw, winy = borderpx + y * win.ch, xp, yp;
+     2632: 1401:	ushort mode, prevmode = USHRT_MAX;
+     2632: 1402:	Font *font = &dc.font;
+     2632: 1403:	int frcflags = FRC_NORMAL;
+     2632: 1404:	float runewidth = win.cw;
+     2632: 1405:	Rune rune;
+     2632: 1406:	FT_UInt glyphidx;
+     2632: 1407:	FcResult fcres;
+     2632: 1408:	FcPattern *fcpattern, *fontpattern;
+     2632: 1409:	XftFont *fbfont;
+     2632: 1410:	FcFontSet *fcsets[] = { NULL };
+     2632: 1411:	FcCharSet *fccharset;
+     2632: 1412:	int i, f, kind, numspecs = 0;
+     2632: 1413:	const Rune *cp;
+     2632: 1414:	int ncp, emoji, text, flags;
+        -: 1415:
+   220259: 1416:	for (i = 0, xp = winx, yp = winy + font->ascent; i < len; ++i) {
+        -: 1417:		/* Fetch rune and mode for current glyph. */
+   217627: 1418:		rune = clusterbase(glyphs[i].u);
+   217627: 1419:		mode = glyphs[i].mode;
+   217627: 1420:		ncp = clusterget(glyphs[i].u, &cp);
+        -: 1421:		/* emoji sequence, or a single emoji that is two cells wide */
+   217627: 1422:		emoji = ncp ? isemojicluster(cp, ncp) :
+   200289: 1423:			(mode & ATTR_WIDE) && ispictographic(rune);
+        -: 1424:		/*
+        -: 1425:		 * a symbol in text presentation has one cell: the glyph of a
+        -: 1426:		 * color emoji font is twice as wide and would be cut off
+        -: 1427:		 */
+   217626: 1428:		text = !emoji && !(mode & ATTR_WIDE) && istextemoji(rune);
+        -: 1429:
+        -: 1430:		/* Skip dummy wide-character spacing. */
+   208908: 1431:		if (mode == ATTR_WDUMMY)
+    17379: 1432:			continue;
+        -: 1433:
+        -: 1434:		/* Determine font for glyph if different from previous glyph. */
+   200248: 1435:		if (prevmode != mode) {
+    45317: 1436:			prevmode = mode;
+    45317: 1437:			font = &dc.font;
+    45317: 1438:			frcflags = FRC_NORMAL;
+    45317: 1439:			runewidth = win.cw * ((mode & ATTR_WIDE) ? 2.0f : 1.0f);
+    45317: 1440:			if ((mode & ATTR_ITALIC) && (mode & ATTR_BOLD)) {
+        -: 1441:				font = &dc.ibfont;
+        -: 1442:				frcflags = FRC_ITALICBOLD;
+       96: 1443:			} else if (mode & ATTR_ITALIC) {
+        -: 1444:				font = &dc.ifont;
+        -: 1445:				frcflags = FRC_ITALIC;
+    45029: 1446:			} else if (mode & ATTR_BOLD) {
+     8557: 1447:				font = &dc.bfont;
+     8557: 1448:				frcflags = FRC_BOLD;
+        -: 1449:			}
+    45317: 1450:			yp = winy + font->ascent;
+        -: 1451:		}
+        -: 1452:
+   200248: 1453:again:
+        -: 1454:		/*
+        -: 1455:		 * Lookup character index with default font. An emoji
+        -: 1456:		 * goes to the fallback fonts, preferring a color font, even
+        -: 1457:		 * if the default font has its first code point.
+        -: 1458:		 */
+   200248: 1459:		flags = frcflags | (emoji ? FRC_COLOR : 0)
+   200248: 1460:				| (text ? FRC_TEXT : 0);
+   200248: 1461:		kind = emoji ? MISSING_COLOR : text ? MISSING_TEXT : MISSING_ANY;
+   191577: 1462:		glyphidx = emoji ? 0 : XftCharIndex(xw.dpy, font->match, rune);
+   191577: 1463:		if (glyphidx) {
+   182338: 1464:			if (ncp)
+     8668: 1465:				glyphidx = xclusterglyph(font->match,
+     8668: 1466:						glyphs[i].u, cp, ncp, glyphidx);
+   182338: 1467:			specs[numspecs].font = font->match;
+   182338: 1468:			specs[numspecs].glyph = glyphidx;
+   182338: 1469:			specs[numspecs].x = (short)xp;
+   182338: 1470:			specs[numspecs].y = (short)yp;
+   182338: 1471:			xp += runewidth;
+   182338: 1472:			numspecs++;
+   182338: 1473:			continue;
+        -: 1474:		}
+        -: 1475:
+        -: 1476:		/* Fallback on font cache, search the font cache for match. */
+    17910: 1477:		for (f = FRC_ISMISSING(kind, rune) ? -1 : 0;
+    29280: 1478:				f >= 0 && f < frclen; f++) {
+    28706: 1479:			glyphidx = XftCharIndex(xw.dpy, frc[f].font, rune);
+        -: 1480:			/* Everything correct. */
+    28706: 1481:			if (glyphidx && frc[f].flags == flags)
+        -: 1482:				break;
+        -: 1483:			/* We got a default font for a not found glyph. */
+    10745: 1484:			if (!glyphidx && frc[f].flags == flags
+      513: 1485:					&& frc[f].unicodep == rune) {
+        -: 1486:				break;
+        -: 1487:			}
+        -: 1488:		}
+        -: 1489:
+        -: 1490:		/* Nothing was found. Use fontconfig to find matching font. */
+    17910: 1491:		if (f >= 0 && f >= frclen) {
+      574: 1492:			if (!font->set)
+       30: 1493:				font->set = FcFontSort(0, font->pattern,
+        -: 1494:				                       1, 0, &fcres);
+      574: 1495:			fcsets[0] = font->set;
+        -: 1496:
+        -: 1497:			/*
+        -: 1498:			 * Nothing was found in the cache. Now use
+        -: 1499:			 * some dozen of Fontconfig calls to get the
+        -: 1500:			 * font for one single character.
+        -: 1501:			 *
+        -: 1502:			 * Xft and fontconfig are design failures.
+        -: 1503:			 */
+      574: 1504:			fcpattern = FcPatternDuplicate(font->pattern);
+      574: 1505:			fccharset = FcCharSetCreate();
+        -: 1506:
+      574: 1507:			FcCharSetAddChar(fccharset, rune);
+      574: 1508:			FcPatternAddCharSet(fcpattern, FC_CHARSET,
+        -: 1509:					fccharset);
+      574: 1510:			FcPatternAddBool(fcpattern, FC_SCALABLE, 1);
+      574: 1511:			if (emoji || text) {
+        -: 1512:				/* a value already in the pattern would win */
+       31: 1513:				FcPatternDel(fcpattern, FC_COLOR);
+       31: 1514:				FcPatternAddBool(fcpattern, FC_COLOR,
+        -: 1515:						emoji ? FcTrue : FcFalse);
+        -: 1516:			}
+        -: 1517:
+      574: 1518:			FcConfigSubstitute(0, fcpattern,
+        -: 1519:					FcMatchPattern);
+      574: 1520:			FcDefaultSubstitute(fcpattern);
+        -: 1521:
+      574: 1522:			fontpattern = FcFontSetMatch(0, fcsets, 1,
+        -: 1523:					fcpattern, &fcres);
+        -: 1524:
+        -: 1525:			/*
+        -: 1526:			 * A font that cannot be found or opened is no reason
+        -: 1527:			 * to kill the terminal over one character: treat the
+        -: 1528:			 * rune as missing.
+        -: 1529:			 */
+     1148: 1530:			fbfont = fontpattern ?
+      574: 1531:				XftFontOpenPattern(xw.dpy, fontpattern) : NULL;
+      574: 1532:			if (!fbfont && fontpattern)
+    #####: 1533:				FcPatternDestroy(fontpattern);
+     1148: 1534:			glyphidx = fbfont ?
+      574: 1535:				XftCharIndex(xw.dpy, fbfont, rune) : 0;
+        -: 1536:
+      574: 1537:			FcPatternDestroy(fcpattern);
+      574: 1538:			FcCharSetDestroy(fccharset);
+        -: 1539:
+        -: 1540:			/*
+        -: 1541:			 * No font has this rune: remember that instead of
+        -: 1542:			 * caching the font, and draw the missing glyph of the
+        -: 1543:			 * main font (see below).
+        -: 1544:			 */
+      574: 1545:			if (!fbfont || (!glyphidx && rune <= RUNE_MAX)) {
+      513: 1546:				if (fbfont)
+      513: 1547:					XftFontClose(xw.dpy, fbfont);
+      513: 1548:				if (rune <= RUNE_MAX)
+      513: 1549:					frcmissing[kind][rune / 8] |=
+      513: 1550:						1 << (rune % 8);
+        -: 1551:				f = -1;
+        -: 1552:			}
+        -: 1553:		}
+        -: 1554:
+        -: 1555:		/* no font of the preferred kind: look for any font */
+    17910: 1556:		if ((emoji || text) && (f < 0 || !glyphidx)) {
+    #####: 1557:			emoji = text = 0;
+    #####: 1558:			goto again;
+        -: 1559:		}
+        -: 1560:
+    17910: 1561:		if (f < 0) {
+      513: 1562:			specs[numspecs].font = font->match;
+      513: 1563:			specs[numspecs].glyph = 0;
+      513: 1564:			specs[numspecs].x = (short)xp;
+      513: 1565:			specs[numspecs].y = (short)yp;
+      513: 1566:			xp += runewidth;
+      513: 1567:			numspecs++;
+      513: 1568:			continue;
+        -: 1569:		}
+        -: 1570:
+    17397: 1571:		if (f >= frclen) {
+        -: 1572:			/* Allocate memory for the new cache entry. */
+       61: 1573:			if (frclen >= frccap) {
+        1: 1574:				frccap += 16;
+        1: 1575:				frc = xrealloc(frc, frccap * sizeof(Fontcache));
+        -: 1576:			}
+        -: 1577:
+       61: 1578:			frc[frclen].font = fbfont;
+       61: 1579:			frc[frclen].flags = flags;
+       61: 1580:			frc[frclen].unicodep = rune;
+        -: 1581:
+       61: 1582:			f = frclen;
+       61: 1583:			frclen++;
+        -: 1584:		}
+        -: 1585:
+    17397: 1586:		if (ncp && glyphidx)
+     8670: 1587:			glyphidx = xclusterglyph(frc[f].font, glyphs[i].u,
+        -: 1588:					cp, ncp, glyphidx);
+    17397: 1589:		specs[numspecs].font = frc[f].font;
+    17397: 1590:		specs[numspecs].glyph = glyphidx;
+    17397: 1591:		specs[numspecs].x = (short)xp;
+    17397: 1592:		specs[numspecs].y = (short)yp;
+    17397: 1593:		xp += runewidth;
+    17397: 1594:		numspecs++;
+        -: 1595:	}
+        -: 1596:
+     2632: 1597:	return numspecs;
+        -: 1598:}
+        -: 1599:
+        -: 1600:void
+    45309: 1601:xdrawglyphfontspecs(const XftGlyphFontSpec *specs, Glyph base, int len, int x, int y)
+        -: 1602:{
+    45309: 1603:	int charlen = len * ((base.mode & ATTR_WIDE) ? 2 : 1);
+    45309: 1604:	int winx = borderpx + x * win.cw, winy = borderpx + y * win.ch,
+    45309: 1605:	    width = charlen * win.cw;
+    45309: 1606:	Color *fg, *bg, *temp, revfg, revbg, truefg, truebg;
+    45309: 1607:	XRenderColor colfg, colbg;
+    45309: 1608:	XRectangle r;
+        -: 1609:
+        -: 1610:	/* Fallback on color display for attributes not supported by the font */
+    45309: 1611:	if (base.mode & ATTR_ITALIC && base.mode & ATTR_BOLD) {
+      192: 1612:		if (dc.ibfont.badslant || dc.ibfont.badweight)
+    #####: 1613:			base.fg = defaultattr;
+    45117: 1614:	} else if ((base.mode & ATTR_ITALIC && dc.ifont.badslant) ||
+     8557: 1615:	    (base.mode & ATTR_BOLD && dc.bfont.badweight)) {
+    #####: 1616:		base.fg = defaultattr;
+        -: 1617:	}
+        -: 1618:
+    45309: 1619:	if (IS_TRUECOL(base.fg)) {
+      319: 1620:		colfg.alpha = 0xffff;
+      319: 1621:		colfg.red = TRUERED(base.fg);
+      319: 1622:		colfg.green = TRUEGREEN(base.fg);
+      319: 1623:		colfg.blue = TRUEBLUE(base.fg);
+      319: 1624:		XftColorAllocValue(xw.dpy, xw.vis, xw.cmap, &colfg, &truefg);
+      319: 1625:		fg = &truefg;
+        -: 1626:	} else {
+    44990: 1627:		fg = &dc.col[base.fg];
+        -: 1628:	}
+        -: 1629:
+    45309: 1630:	if (IS_TRUECOL(base.bg)) {
+      320: 1631:		colbg.alpha = 0xffff;
+      320: 1632:		colbg.green = TRUEGREEN(base.bg);
+      320: 1633:		colbg.red = TRUERED(base.bg);
+      320: 1634:		colbg.blue = TRUEBLUE(base.bg);
+      320: 1635:		XftColorAllocValue(xw.dpy, xw.vis, xw.cmap, &colbg, &truebg);
+      320: 1636:		bg = &truebg;
+        -: 1637:	} else {
+    44989: 1638:		bg = &dc.col[base.bg];
+        -: 1639:	}
+        -: 1640:
+        -: 1641:	/* Change basic system colors [0-7] to bright system colors [8-15] */
+    45309: 1642:	if ((base.mode & ATTR_BOLD_FAINT) == ATTR_BOLD && BETWEEN(base.fg, 0, 7))
+       72: 1643:		fg = &dc.col[base.fg + 8];
+        -: 1644:
+    45309: 1645:	if (IS_SET(MODE_REVERSE)) {
+      514: 1646:		if (fg == &dc.col[defaultfg]) {
+      198: 1647:			fg = &dc.col[defaultbg];
+        -: 1648:		} else {
+      316: 1649:			colfg.red = ~fg->color.red;
+      316: 1650:			colfg.green = ~fg->color.green;
+      316: 1651:			colfg.blue = ~fg->color.blue;
+      316: 1652:			colfg.alpha = fg->color.alpha;
+      316: 1653:			XftColorAllocValue(xw.dpy, xw.vis, xw.cmap, &colfg,
+        -: 1654:					&revfg);
+      316: 1655:			fg = &revfg;
+        -: 1656:		}
+        -: 1657:
+      514: 1658:		if (bg == &dc.col[defaultbg]) {
+      198: 1659:			bg = &dc.col[defaultfg];
+        -: 1660:		} else {
+      316: 1661:			colbg.red = ~bg->color.red;
+      316: 1662:			colbg.green = ~bg->color.green;
+      316: 1663:			colbg.blue = ~bg->color.blue;
+      316: 1664:			colbg.alpha = bg->color.alpha;
+      316: 1665:			XftColorAllocValue(xw.dpy, xw.vis, xw.cmap, &colbg,
+        -: 1666:					&revbg);
+      316: 1667:			bg = &revbg;
+        -: 1668:		}
+        -: 1669:	}
+        -: 1670:
+    45309: 1671:	if ((base.mode & ATTR_BOLD_FAINT) == ATTR_FAINT) {
+       96: 1672:		colfg.red = fg->color.red / 2;
+       96: 1673:		colfg.green = fg->color.green / 2;
+       96: 1674:		colfg.blue = fg->color.blue / 2;
+       96: 1675:		colfg.alpha = fg->color.alpha;
+       96: 1676:		XftColorAllocValue(xw.dpy, xw.vis, xw.cmap, &colfg, &revfg);
+       96: 1677:		fg = &revfg;
+        -: 1678:	}
+        -: 1679:
+    45309: 1680:	if (base.mode & ATTR_REVERSE) {
+     8655: 1681:		temp = fg;
+     8655: 1682:		fg = bg;
+     8655: 1683:		bg = temp;
+        -: 1684:	}
+        -: 1685:
+    45309: 1686:	if (base.mode & ATTR_BLINK && win.mode & MODE_BLINK)
+       32: 1687:		fg = bg;
+        -: 1688:
+    45309: 1689:	if (base.mode & ATTR_INVISIBLE)
+       96: 1690:		fg = bg;
+        -: 1691:
+        -: 1692:	/* Intelligent cleaning up of the borders. */
+    45309: 1693:	if (x == 0) {
+     2643: 1694:		xclear(0, (y == 0)? 0 : winy, borderpx,
+     2512: 1695:			winy + win.ch +
+     2512: 1696:			((winy + win.ch >= borderpx + win.th)? win.h : 0));
+        -: 1697:	}
+    45309: 1698:	if (winx + width >= borderpx + win.tw) {
+     2623: 1699:		xclear(winx + width, (y == 0)? 0 : winy, win.w,
+     2505: 1700:			((winy + win.ch >= borderpx + win.th)? win.h : (winy + win.ch)));
+        -: 1701:	}
+    45309: 1702:	if (y == 0)
+     2161: 1703:		xclear(winx, 0, winx + width, borderpx);
+    45309: 1704:	if (winy + win.ch >= borderpx + win.th)
+      619: 1705:		xclear(winx, winy + win.ch, winx + width, win.h);
+        -: 1706:
+        -: 1707:	/* Clean up the region we want to draw to. */
+    45309: 1708:	XftDrawRect(xw.draw, bg, winx, winy, width, win.ch);
+        -: 1709:
+        -: 1710:	/* Set the clip region because Xft is sometimes dirty. */
+    45309: 1711:	r.x = 0;
+    45309: 1712:	r.y = 0;
+    45309: 1713:	r.height = win.ch;
+    45309: 1714:	r.width = width;
+    45309: 1715:	XftDrawSetClipRectangles(xw.draw, winx, winy, &r, 1);
+        -: 1716:
+        -: 1717:	/* Render the glyphs. */
+    45309: 1718:	XftDrawGlyphFontSpec(xw.draw, fg, specs, len);
+        -: 1719:
+        -: 1720:	/* Render underline and strikethrough. */
+    45309: 1721:	if (base.mode & ATTR_UNDERLINE) {
+      288: 1722:		XftDrawRect(xw.draw, fg, winx, winy + dc.font.ascent * chscale + 1,
+        -: 1723:				width, 1);
+        -: 1724:	}
+        -: 1725:
+    45309: 1726:	if (base.mode & ATTR_STRUCK) {
+      288: 1727:		XftDrawRect(xw.draw, fg, winx, winy + 2 * dc.font.ascent * chscale / 3,
+        -: 1728:				width, 1);
+        -: 1729:	}
+        -: 1730:
+        -: 1731:	/* Reset clip to none. */
+    45309: 1732:	XftDrawSetClip(xw.draw, 0);
+    45309: 1733:}
+        -: 1734:
+        -: 1735:void
+      122: 1736:xdrawglyph(Glyph g, int x, int y)
+        -: 1737:{
+      122: 1738:	int numspecs;
+      122: 1739:	XftGlyphFontSpec spec;
+        -: 1740:
+      122: 1741:	numspecs = xmakeglyphfontspecs(&spec, &g, 1, x, y);
+      122: 1742:	xdrawglyphfontspecs(&spec, g, numspecs, x, y);
+      122: 1743:}
+        -: 1744:
+        -: 1745:void
+      116: 1746:xdrawcursor(int cx, int cy, Glyph g, int ox, int oy, Glyph og)
+        -: 1747:{
+      116: 1748:	Color drawcol;
+        -: 1749:
+        -: 1750:	/* remove the old cursor */
+      116: 1751:	if (selected(ox, oy))
+    #####: 1752:		og.mode ^= ATTR_REVERSE;
+      116: 1753:	xdrawglyph(og, ox, oy);
+        -: 1754:
+      116: 1755:	if (IS_SET(MODE_HIDE))
+        1: 1756:		return;
+        -: 1757:
+        -: 1758:	/*
+        -: 1759:	 * Select the right color for the right mode.
+        -: 1760:	 */
+      115: 1761:	g.mode &= ATTR_BOLD|ATTR_ITALIC|ATTR_UNDERLINE|ATTR_STRUCK|ATTR_WIDE;
+        -: 1762:
+      115: 1763:	if (IS_SET(MODE_REVERSE)) {
+        4: 1764:		g.mode |= ATTR_REVERSE;
+        4: 1765:		g.bg = defaultfg;
+        4: 1766:		if (selected(cx, cy)) {
+    #####: 1767:			drawcol = dc.col[defaultcs];
+    #####: 1768:			g.fg = defaultrcs;
+        -: 1769:		} else {
+        4: 1770:			drawcol = dc.col[defaultrcs];
+        4: 1771:			g.fg = defaultcs;
+        -: 1772:		}
+        -: 1773:	} else {
+      111: 1774:		if (selected(cx, cy)) {
+    #####: 1775:			g.fg = defaultfg;
+    #####: 1776:			g.bg = defaultrcs;
+        -: 1777:		} else {
+      111: 1778:			g.fg = defaultbg;
+      111: 1779:			g.bg = defaultcs;
+        -: 1780:		}
+      111: 1781:		drawcol = dc.col[g.bg];
+        -: 1782:	}
+        -: 1783:
+        -: 1784:	/* draw the new one */
+      115: 1785:	if (IS_SET(MODE_FOCUSED)) {
+       16: 1786:		switch (win.cursor) {
+        2: 1787:		default:
+        -: 1788:		case 0: /* blinking block */
+        -: 1789:		case 1: /* blinking block (default) */
+        2: 1790:			if (IS_SET(MODE_BLINK))
+        -: 1791:				break;
+        -: 1792:			/* FALLTHROUGH */
+        -: 1793:		case 2: /* steady block */
+        3: 1794:			xdrawglyph(g, cx, cy);
+        3: 1795:			break;
+        2: 1796:		case 3: /* blinking underline */
+        2: 1797:			if (IS_SET(MODE_BLINK))
+        -: 1798:				break;
+        -: 1799:			/* FALLTHROUGH */
+        -: 1800:		case 4: /* steady underline */
+        3: 1801:			XftDrawRect(xw.draw, &drawcol,
+        3: 1802:					borderpx + cx * win.cw,
+        3: 1803:					borderpx + (cy + 1) * win.ch - \
+        -: 1804:						cursorthickness,
+        3: 1805:					win.cw, cursorthickness);
+        3: 1806:			break;
+        2: 1807:		case 5: /* blinking bar */
+        2: 1808:			if (IS_SET(MODE_BLINK))
+        -: 1809:				break;
+        -: 1810:			/* FALLTHROUGH */
+        -: 1811:		case 6: /* steady bar */
+        3: 1812:			XftDrawRect(xw.draw, &drawcol,
+        3: 1813:					borderpx + cx * win.cw,
+        3: 1814:					borderpx + cy * win.ch,
+        3: 1815:					cursorthickness, win.ch);
+        3: 1816:			break;
+        2: 1817:		case 7: /* blinking st cursor */
+        2: 1818:			if (IS_SET(MODE_BLINK))
+        -: 1819:				break;
+        -: 1820:			/* FALLTHROUGH */
+        -: 1821:		case 8: /* steady st cursor */
+        3: 1822:			g.u = stcursor;
+        3: 1823:			xdrawglyph(g, cx, cy);
+        3: 1824:			break;
+        -: 1825:		}
+        -: 1826:	} else {
+       99: 1827:		XftDrawRect(xw.draw, &drawcol,
+       99: 1828:				borderpx + cx * win.cw,
+       99: 1829:				borderpx + cy * win.ch,
+       99: 1830:				win.cw - 1, 1);
+       99: 1831:		XftDrawRect(xw.draw, &drawcol,
+       99: 1832:				borderpx + cx * win.cw,
+       99: 1833:				borderpx + cy * win.ch,
+       99: 1834:				1, win.ch - 1);
+       99: 1835:		XftDrawRect(xw.draw, &drawcol,
+       99: 1836:				borderpx + (cx + 1) * win.cw - 1,
+       99: 1837:				borderpx + cy * win.ch,
+       99: 1838:				1, win.ch - 1);
+       99: 1839:		XftDrawRect(xw.draw, &drawcol,
+       99: 1840:				borderpx + cx * win.cw,
+       99: 1841:				borderpx + (cy + 1) * win.ch - 1,
+       99: 1842:				win.cw, 1);
+        -: 1843:	}
+        -: 1844:}
+        -: 1845:
+        -: 1846:void
+    #####: 1847:xsetenv(void)
+        -: 1848:{
+    #####: 1849:	char buf[sizeof(long) * 8 + 1];
+        -: 1850:
+    #####: 1851:	snprintf(buf, sizeof(buf), "%lu", xw.win);
+    #####: 1852:	setenv("WINDOWID", buf, 1);
+    #####: 1853:}
+        -: 1854:
+        -: 1855:/*
+        -: 1856: * Titles come from the application running in the terminal. Bound their
+        -: 1857: * length: an oversized property makes the X request fail with BadLength,
+        -: 1858: * which is fatal for st. Returns a copy that must be freed.
+        -: 1859: */
+        -: 1860:static char *
+       74: 1861:xtitledup(const char *p)
+        -: 1862:{
+       74: 1863:	size_t len = strlen(p);
+       74: 1864:	char *t;
+        -: 1865:
+       74: 1866:	if (len > TITLE_MAX) {
+        -: 1867:		len = TITLE_MAX;
+        -: 1868:		/* do not cut an UTF-8 sequence in half */
+        5: 1869:		while (len > 0 && ((uchar)p[len] & 0xC0) == 0x80)
+        1: 1870:			len--;
+        -: 1871:	}
+       74: 1872:	t = xmalloc(len + 1);
+       74: 1873:	memcpy(t, p, len);
+       74: 1874:	t[len] = '\0';
+       74: 1875:	return t;
+        -: 1876:}
+        -: 1877:
+        -: 1878:void
+        4: 1879:xseticontitle(char *p)
+        -: 1880:{
+        4: 1881:	XTextProperty prop;
+       4*: 1882:	DEFAULT(p, opt_title);
+        -: 1883:
+        4: 1884:	if (p[0] == '\0')
+        1: 1885:		p = opt_title;
+        -: 1886:
+        4: 1887:	p = xtitledup(p);
+        4: 1888:	if (Xutf8TextListToTextProperty(xw.dpy, &p, 1, XUTF8StringStyle,
+        -: 1889:	                                &prop) == Success) {
+        4: 1890:		XSetWMIconName(xw.dpy, xw.win, &prop);
+        4: 1891:		XSetTextProperty(xw.dpy, xw.win, &prop, xw.netwmiconname);
+        4: 1892:		XFree(prop.value);
+        -: 1893:	}
+        4: 1894:	free(p);
+        4: 1895:}
+        -: 1896:
+        -: 1897:void
+       67: 1898:xsettitle(char *p)
+        -: 1899:{
+       67: 1900:	XTextProperty prop;
+       67: 1901:	DEFAULT(p, opt_title);
+        -: 1902:
+       67: 1903:	if (p[0] == '\0')
+        1: 1904:		p = opt_title;
+        -: 1905:
+       67: 1906:	p = xtitledup(p);
+       67: 1907:	if (Xutf8TextListToTextProperty(xw.dpy, &p, 1, XUTF8StringStyle,
+        -: 1908:	                                &prop) == Success) {
+       67: 1909:		XSetWMName(xw.dpy, xw.win, &prop);
+       67: 1910:		XSetTextProperty(xw.dpy, xw.win, &prop, xw.netwmname);
+       67: 1911:		XFree(prop.value);
+        -: 1912:	}
+       67: 1913:	free(p);
+       67: 1914:}
+        -: 1915:
+        -: 1916:int
+      118: 1917:xstartdraw(void)
+        -: 1918:{
+      118: 1919:	return IS_SET(MODE_VISIBLE);
+        -: 1920:}
+        -: 1921:
+        -: 1922:void
+     2497: 1923:xdrawline(Line line, int x1, int y1, int x2)
+        -: 1924:{
+     2497: 1925:	int i, x, ox, numspecs;
+     2497: 1926:	Glyph base, new;
+     2497: 1927:	XftGlyphFontSpec *specs = xw.specbuf;
+        -: 1928:
+     2497: 1929:	numspecs = xmakeglyphfontspecs(specs, &line[x1], x2 - x1, x1, y1);
+     2497: 1930:	i = ox = 0;
+   221875: 1931:	for (x = x1; x < x2 && i < numspecs; x++) {
+   216881: 1932:		new = line[x];
+   216881: 1933:		if (new.mode == ATTR_WDUMMY)
+    17278: 1934:			continue;
+   199603: 1935:		if (selected(x, y1))
+        3: 1936:			new.mode ^= ATTR_REVERSE;
+   199603: 1937:		if (i > 0 && ATTRCMP(base, new)) {
+    42690: 1938:			xdrawglyphfontspecs(specs, base, i, ox, y1);
+    42690: 1939:			specs += i;
+    42690: 1940:			numspecs -= i;
+    42690: 1941:			i = 0;
+        -: 1942:		}
+   199603: 1943:		if (i == 0) {
+    45187: 1944:			ox = x;
+    45187: 1945:			base = new;
+        -: 1946:		}
+   199603: 1947:		i++;
+        -: 1948:	}
+     2497: 1949:	if (i > 0)
+     2497: 1950:		xdrawglyphfontspecs(specs, base, i, ox, y1);
+     2497: 1951:}
+        -: 1952:
+        -: 1953:void
+      116: 1954:xfinishdraw(void)
+        -: 1955:{
+      116: 1956:	XCopyArea(xw.dpy, xw.buf, xw.win, dc.gc, 0, 0, win.w,
+      116: 1957:			win.h, 0, 0);
+      232: 1958:	XSetForeground(xw.dpy, dc.gc,
+      232: 1959:			dc.col[IS_SET(MODE_REVERSE)?
+      116: 1960:				defaultfg : defaultbg].pixel);
+      116: 1961:}
+        -: 1962:
+        -: 1963:void
+       53: 1964:xximspot(int x, int y)
+        -: 1965:{
+       53: 1966:	if (xw.ime.xic == NULL)
+        -: 1967:		return;
+        -: 1968:
+       53: 1969:	xw.ime.spot.x = borderpx + x * win.cw;
+       53: 1970:	xw.ime.spot.y = borderpx + (y + 1) * win.ch;
+        -: 1971:
+       53: 1972:	XSetICValues(xw.ime.xic, XNPreeditAttributes, xw.ime.spotlist, NULL);
+        -: 1973:}
+        -: 1974:
+        -: 1975:void
+        4: 1976:expose(XEvent *ev)
+        -: 1977:{
+        4: 1978:	redraw();
+        4: 1979:}
+        -: 1980:
+        -: 1981:void
+        5: 1982:visibility(XEvent *ev)
+        -: 1983:{
+        5: 1984:	XVisibilityEvent *e = &ev->xvisibility;
+        -: 1985:
+        5: 1986:	MODBIT(win.mode, e->state != VisibilityFullyObscured, MODE_VISIBLE);
+        5: 1987:}
+        -: 1988:
+        -: 1989:void
+        2: 1990:unmap(XEvent *ev)
+        -: 1991:{
+        2: 1992:	win.mode &= ~MODE_VISIBLE;
+        2: 1993:}
+        -: 1994:
+        -: 1995:void
+       10: 1996:xsetpointermotion(int set)
+        -: 1997:{
+       10: 1998:	MODBIT(xw.attrs.event_mask, set, PointerMotionMask);
+       10: 1999:	XChangeWindowAttributes(xw.dpy, xw.win, CWEventMask, &xw.attrs);
+       10: 2000:}
+        -: 2001:
+        -: 2002:void
+      163: 2003:xsetmode(int set, unsigned int flags)
+        -: 2004:{
+      163: 2005:	int mode = win.mode;
+      163: 2006:	MODBIT(win.mode, set, flags);
+      163: 2007:	if ((win.mode & MODE_REVERSE) != (mode & MODE_REVERSE))
+        4: 2008:		redraw();
+      163: 2009:}
+        -: 2010:
+        -: 2011:int
+       95: 2012:xsetcursor(int cursor)
+        -: 2013:{
+       95: 2014:	if (cursor == 0) /* reset to the configured style */
+       63: 2015:		cursor = cursorstyle;
+       95: 2016:	if (!BETWEEN(cursor, 0, 8)) /* 7-8: st extensions */
+        -: 2017:		return 1;
+       93: 2018:	win.cursor = cursor;
+       93: 2019:	cursorblinks = win.cursor == 0 || win.cursor == 1 ||
+        -: 2020:	               win.cursor == 3 || win.cursor == 5 ||
+        -: 2021:	               win.cursor == 7;
+       93: 2022:	return 0;
+        -: 2023:}
+        -: 2024:
+        -: 2025:void
+        8: 2026:xseturgency(int add)
+        -: 2027:{
+        8: 2028:	XWMHints *h;
+        -: 2029:
+        8: 2030:	if (!(h = XGetWMHints(xw.dpy, xw.win)))
+        -: 2031:		return;
+        -: 2032:
+        8: 2033:	MODBIT(h->flags, add, XUrgencyHint);
+        8: 2034:	XSetWMHints(xw.dpy, xw.win, h);
+        8: 2035:	XFree(h);
+        -: 2036:}
+        -: 2037:
+        -: 2038:void
+        4: 2039:xbell(void)
+        -: 2040:{
+        4: 2041:	if (!(IS_SET(MODE_FOCUSED)))
+        3: 2042:		xseturgency(1);
+        4: 2043:	if (bellvolume)
+        1: 2044:		XkbBell(xw.dpy, xw.win, bellvolume, (Atom)NULL);
+        4: 2045:}
+        -: 2046:
+        -: 2047:void
+        9: 2048:focus(XEvent *ev)
+        -: 2049:{
+        9: 2050:	XFocusChangeEvent *e = &ev->xfocus;
+        -: 2051:
+        9: 2052:	if (e->mode == NotifyGrab)
+        -: 2053:		return;
+        -: 2054:
+        8: 2055:	if (ev->type == FocusIn) {
+        3: 2056:		if (xw.ime.xic)
+        3: 2057:			XSetICFocus(xw.ime.xic);
+        3: 2058:		win.mode |= MODE_FOCUSED;
+        3: 2059:		xseturgency(0);
+        3: 2060:		if (IS_SET(MODE_FOCUS))
+        1: 2061:			ttywrite("\033[I", 3, 0);
+        -: 2062:	} else {
+        5: 2063:		if (xw.ime.xic)
+        5: 2064:			XUnsetICFocus(xw.ime.xic);
+        5: 2065:		win.mode &= ~MODE_FOCUSED;
+        5: 2066:		if (IS_SET(MODE_FOCUS))
+        1: 2067:			ttywrite("\033[O", 3, 0);
+        -: 2068:	}
+        -: 2069:}
+        -: 2070:
+        -: 2071:int
+       72: 2072:match(uint mask, uint state)
+        -: 2073:{
+       72: 2074:	return mask == XK_ANY_MOD || mask == (state & ~ignoremod);
+        -: 2075:}
+        -: 2076:
+        -: 2077:char*
+       20: 2078:kmap(KeySym k, uint state)
+        -: 2079:{
+       20: 2080:	Key *kp;
+       20: 2081:	int i;
+        -: 2082:
+        -: 2083:	/* Check for mapped keys out of X11 function keys. */
+       40: 2084:	for (i = 0; i < LEN(mappedkeys); i++) {
+       20: 2085:		if (mappedkeys[i] == k)
+        -: 2086:			break;
+        -: 2087:	}
+       20: 2088:	if (i == LEN(mappedkeys)) {
+       20: 2089:		if ((k & 0xFFFF) < 0xFD00)
+        -: 2090:			return NULL;
+        -: 2091:	}
+        -: 2092:
+      926: 2093:	for (kp = key; kp < key + LEN(key); kp++) {
+      926: 2094:		if (kp->k != k)
+      871: 2095:			continue;
+        -: 2096:
+       55: 2097:		if (!match(kp->mask, state))
+       38: 2098:			continue;
+        -: 2099:
+       17: 2100:		if (IS_SET(MODE_APPKEYPAD) ? kp->appkey < 0 : kp->appkey > 0)
+        2: 2101:			continue;
+      15*: 2102:		if (IS_SET(MODE_NUMLOCK) && kp->appkey == 2)
+    #####: 2103:			continue;
+        -: 2104:
+       15: 2105:		if (IS_SET(MODE_APPCURSOR) ? kp->appcursor < 0 : kp->appcursor > 0)
+        1: 2106:			continue;
+        -: 2107:
+       14: 2108:		return kp->s;
+        -: 2109:	}
+        -: 2110:
+        -: 2111:	return NULL;
+        -: 2112:}
+        -: 2113:
+        -: 2114:void
+       12: 2115:kpress(XEvent *ev)
+        -: 2116:{
+       12: 2117:	XKeyEvent *e = &ev->xkey;
+       12: 2118:	KeySym ksym = NoSymbol;
+       12: 2119:	char buf[64], *customkey;
+       12: 2120:	int len;
+       12: 2121:	Rune c;
+       12: 2122:	Status status;
+       12: 2123:	Shortcut *bp;
+        -: 2124:
+       12: 2125:	if (IS_SET(MODE_KBDLOCK))
+        7: 2126:		return;
+        -: 2127:
+       11: 2128:	if (xw.ime.xic) {
+       11: 2129:		len = XmbLookupString(xw.ime.xic, e, buf, sizeof buf, &ksym, &status);
+       11: 2130:		if (status == XBufferOverflow)
+        -: 2131:			return;
+        -: 2132:	} else {
+    #####: 2133:		len = XLookupString(e, buf, sizeof buf, &ksym, NULL);
+        -: 2134:	}
+        -: 2135:	/* 1. shortcuts */
+       42: 2136:	for (bp = shortcuts; bp < shortcuts + LEN(shortcuts); bp++) {
+       35: 2137:		if (ksym == bp->keysym && match(bp->mod, e->state)) {
+        4: 2138:			bp->func(&(bp->arg));
+        4: 2139:			return;
+        -: 2140:		}
+        -: 2141:	}
+        -: 2142:
+        -: 2143:	/* 2. custom keys from config.h */
+        7: 2144:	if ((customkey = kmap(ksym, e->state))) {
+        2: 2145:		ttywrite(customkey, strlen(customkey), 1);
+        2: 2146:		return;
+        -: 2147:	}
+        -: 2148:
+        -: 2149:	/* 3. composed string from input method */
+        5: 2150:	if (len == 0)
+        -: 2151:		return;
+        5: 2152:	if (len == 1 && e->state & Mod1Mask) {
+        2: 2153:		if (IS_SET(MODE_8BIT)) {
+        1: 2154:			if (*buf < 0177) {
+        1: 2155:				c = *buf | 0x80;
+        1: 2156:				len = utf8encode(c, buf);
+        -: 2157:			}
+        -: 2158:		} else {
+        1: 2159:			buf[1] = buf[0];
+        1: 2160:			buf[0] = '\033';
+        1: 2161:			len = 2;
+        -: 2162:		}
+        -: 2163:	}
+        5: 2164:	ttywrite(buf, len, 1);
+        -: 2165:}
+        -: 2166:
+        -: 2167:void
+        5: 2168:cmessage(XEvent *e)
+        -: 2169:{
+        -: 2170:	/*
+        -: 2171:	 * See xembed specs
+        -: 2172:	 *  http://standards.freedesktop.org/xembed-spec/xembed-spec-latest.html
+        -: 2173:	 */
+        5: 2174:	if (e->xclient.message_type == xw.xembed && e->xclient.format == 32) {
+        4: 2175:		if (e->xclient.data.l[1] == XEMBED_FOCUS_IN) {
+        1: 2176:			win.mode |= MODE_FOCUSED;
+        1: 2177:			xseturgency(0);
+        3: 2178:		} else if (e->xclient.data.l[1] == XEMBED_FOCUS_OUT) {
+        1: 2179:			win.mode &= ~MODE_FOCUSED;
+        -: 2180:		}
+        1: 2181:	} else if (e->xclient.data.l[0] == xw.wmdeletewin) {
+    #####: 2182:		ttyhangup();
+    #####: 2183:		exit(0);
+        -: 2184:	}
+        5: 2185:}
+        -: 2186:
+        -: 2187:void
+    #####: 2188:resize(XEvent *e)
+        -: 2189:{
+    #####: 2190:	if (e->xconfigure.width == win.w && e->xconfigure.height == win.h)
+        -: 2191:		return;
+        -: 2192:
+    #####: 2193:	cresize(e->xconfigure.width, e->xconfigure.height);
+        -: 2194:}
+        -: 2195:
+        -: 2196:void
+    #####: 2197:run(void)
+        -: 2198:{
+    #####: 2199:	XEvent ev;
+    #####: 2200:	int w = win.w, h = win.h;
+    #####: 2201:	fd_set rfd;
+    #####: 2202:	int xfd = XConnectionNumber(xw.dpy), ttyfd, xev, drawing;
+    #####: 2203:	struct timespec seltv, *tv, now, lastblink, trigger;
+    #####: 2204:	double timeout;
+        -: 2205:
+        -: 2206:	/* Waiting for window mapping */
+    #####: 2207:	do {
+    #####: 2208:		XNextEvent(xw.dpy, &ev);
+        -: 2209:		/*
+        -: 2210:		 * This XFilterEvent call is required because of XOpenIM. It
+        -: 2211:		 * does filter out the key event and some client message for
+        -: 2212:		 * the input method too.
+        -: 2213:		 */
+    #####: 2214:		if (XFilterEvent(&ev, None))
+    #####: 2215:			continue;
+    #####: 2216:		if (ev.type == ConfigureNotify) {
+    #####: 2217:			w = ev.xconfigure.width;
+    #####: 2218:			h = ev.xconfigure.height;
+        -: 2219:		}
+    #####: 2220:	} while (ev.type != MapNotify);
+        -: 2221:
+    #####: 2222:	ttyfd = ttynew(opt_line, shell, opt_io, opt_cmd);
+    #####: 2223:	cresize(w, h);
+        -: 2224:
+    #####: 2225:	for (timeout = -1, drawing = 0, lastblink = (struct timespec){0};;) {
+    #####: 2226:		FD_ZERO(&rfd);
+    #####: 2227:		FD_SET(ttyfd, &rfd);
+    #####: 2228:		FD_SET(xfd, &rfd);
+        -: 2229:
+    #####: 2230:		if (XPending(xw.dpy))
+    #####: 2231:			timeout = 0;  /* existing events might not set xfd */
+        -: 2232:
+    #####: 2233:		seltv.tv_sec = timeout / 1E3;
+    #####: 2234:		seltv.tv_nsec = 1E6 * (timeout - 1E3 * seltv.tv_sec);
+    #####: 2235:		tv = timeout >= 0 ? &seltv : NULL;
+        -: 2236:
+    #####: 2237:		if (pselect(MAX(xfd, ttyfd)+1, &rfd, NULL, NULL, tv, NULL) < 0) {
+    #####: 2238:			if (errno == EINTR)
+    #####: 2239:				continue;
+    #####: 2240:			die("select failed: %s\n", strerror(errno));
+        -: 2241:		}
+    #####: 2242:		clock_gettime(CLOCK_MONOTONIC, &now);
+        -: 2243:
+    #####: 2244:		if (FD_ISSET(ttyfd, &rfd))
+    #####: 2245:			ttyread();
+        -: 2246:
+        -: 2247:		xev = 0;
+    #####: 2248:		while (XPending(xw.dpy)) {
+    #####: 2249:			xev = 1;
+    #####: 2250:			XNextEvent(xw.dpy, &ev);
+    #####: 2251:			if (XFilterEvent(&ev, None))
+    #####: 2252:				continue;
+    #####: 2253:			if (handler[ev.type])
+    #####: 2254:				(handler[ev.type])(&ev);
+        -: 2255:		}
+        -: 2256:
+        -: 2257:		/*
+        -: 2258:		 * To reduce flicker and tearing, when new content or event
+        -: 2259:		 * triggers drawing, we first wait a bit to ensure we got
+        -: 2260:		 * everything, and if nothing new arrives - we draw.
+        -: 2261:		 * We start with trying to wait minlatency ms. If more content
+        -: 2262:		 * arrives sooner, we retry with shorter and shorter periods,
+        -: 2263:		 * and eventually draw even without idle after maxlatency ms.
+        -: 2264:		 * Typically this results in low latency while interacting,
+        -: 2265:		 * maximum latency intervals during `cat huge.txt`, and perfect
+        -: 2266:		 * sync with periodic updates from animations/key-repeats/etc.
+        -: 2267:		 */
+    #####: 2268:		if (FD_ISSET(ttyfd, &rfd) || xev) {
+    #####: 2269:			if (!drawing) {
+    #####: 2270:				trigger = now;
+        -: 2271:				/* show blinking text, it may be drawn hidden */
+    #####: 2272:				if (IS_SET(MODE_BLINK)) {
+    #####: 2273:					win.mode ^= MODE_BLINK;
+    #####: 2274:					tsetdirtattr(ATTR_BLINK);
+        -: 2275:				}
+    #####: 2276:				lastblink = now;
+    #####: 2277:				drawing = 1;
+        -: 2278:			}
+    #####: 2279:			timeout = (maxlatency - TIMEDIFF(now, trigger)) \
+    #####: 2280:			          / maxlatency * minlatency;
+    #####: 2281:			if (timeout > 0)
+    #####: 2282:				continue;  /* we have time, try to find idle */
+        -: 2283:		}
+        -: 2284:
+        -: 2285:		/* idle detected or maxlatency exhausted -> draw */
+    #####: 2286:		timeout = -1;
+    #####: 2287:		if (blinktimeout && (cursorblinks || tattrset(ATTR_BLINK))) {
+    #####: 2288:			timeout = blinktimeout - TIMEDIFF(now, lastblink);
+    #####: 2289:			if (timeout <= 0) {
+    #####: 2290:				if (-timeout > blinktimeout) /* start visible */
+    #####: 2291:					win.mode |= MODE_BLINK;
+    #####: 2292:				win.mode ^= MODE_BLINK;
+    #####: 2293:				tsetdirtattr(ATTR_BLINK);
+    #####: 2294:				lastblink = now;
+    #####: 2295:				timeout = blinktimeout;
+        -: 2296:			}
+        -: 2297:		}
+        -: 2298:
+    #####: 2299:		draw();
+    #####: 2300:		XFlush(xw.dpy);
+    #####: 2301:		drawing = 0;
+        -: 2302:	}
+        -: 2303:}
+        -: 2304:
+        -: 2305:void
+    #####: 2306:usage(void)
+        -: 2307:{
+    #####: 2308:	die("usage: %s [-aiv] [-c class] [-f font] [-g geometry]"
+        -: 2309:	    " [-n name] [-o file]\n"
+        -: 2310:	    "          [-T title] [-t title] [-w windowid]"
+        -: 2311:	    " [[-e] command [args ...]]\n"
+        -: 2312:	    "       %s [-aiv] [-c class] [-f font] [-g geometry]"
+        -: 2313:	    " [-n name] [-o file]\n"
+        -: 2314:	    "          [-T title] [-t title] [-w windowid] -l line"
+        -: 2315:	    " [stty_args ...]\n", argv0, argv0);
+    #####: 2316:}
+        -: 2317:
+        -: 2318:int
+    #####: 2319:main(int argc, char *argv[])
+        -: 2320:{
+    #####: 2321:	xw.l = xw.t = 0;
+    #####: 2322:	xw.isfixed = False;
+    #####: 2323:	xsetcursor(cursorstyle);
+        -: 2324:
+    #####: 2325:	ARGBEGIN {
+    #####: 2326:	case 'a':
+    #####: 2327:		allowaltscreen = 0;
+    #####: 2328:		break;
+    #####: 2329:	case 'c':
+    #####: 2330:		opt_class = EARGF(usage());
+    #####: 2331:		break;
+    #####: 2332:	case 'e':
+    #####: 2333:		if (argc > 0)
+    #####: 2334:			--argc, ++argv;
+    #####: 2335:		goto run;
+    #####: 2336:	case 'f':
+    #####: 2337:		opt_font = EARGF(usage());
+    #####: 2338:		break;
+    #####: 2339:	case 'g':
+    #####: 2340:		xw.gm = XParseGeometry(EARGF(usage()),
+        -: 2341:				&xw.l, &xw.t, &cols, &rows);
+    #####: 2342:		break;
+    #####: 2343:	case 'i':
+    #####: 2344:		xw.isfixed = 1;
+    #####: 2345:		break;
+    #####: 2346:	case 'o':
+    #####: 2347:		opt_io = EARGF(usage());
+    #####: 2348:		break;
+    #####: 2349:	case 'l':
+    #####: 2350:		opt_line = EARGF(usage());
+    #####: 2351:		break;
+    #####: 2352:	case 'n':
+    #####: 2353:		opt_name = EARGF(usage());
+    #####: 2354:		break;
+    #####: 2355:	case 't':
+        -: 2356:	case 'T':
+    #####: 2357:		opt_title = EARGF(usage());
+    #####: 2358:		break;
+    #####: 2359:	case 'w':
+    #####: 2360:		opt_embed = EARGF(usage());
+    #####: 2361:		break;
+    #####: 2362:	case 'v':
+    #####: 2363:		die("%s " VERSION "\n", argv0);
+    #####: 2364:		break;
+    #####: 2365:	default:
+    #####: 2366:		usage();
+    #####: 2367:	} ARGEND;
+        -: 2368:
+    #####: 2369:run:
+    #####: 2370:	if (argc > 0) /* eat all remaining arguments */
+    #####: 2371:		opt_cmd = argv;
+        -: 2372:
+    #####: 2373:	if (!opt_title)
+    #####: 2374:		opt_title = (opt_line || !opt_cmd) ? "st" : opt_cmd[0];
+        -: 2375:
+    #####: 2376:	setlocale(LC_CTYPE, "");
+    #####: 2377:	XSetLocaleModifiers("");
+    #####: 2378:	cols = MAX(cols, 1);
+    #####: 2379:	rows = MAX(rows, 1);
+    #####: 2380:	tnew(cols, rows);
+    #####: 2381:	xinit(cols, rows);
+    #####: 2382:	xsetenv();
+    #####: 2383:	selinit();
+    #####: 2384:	run();
+        -: 2385:
+        -: 2386:	return 0;
+        -: 2387:}

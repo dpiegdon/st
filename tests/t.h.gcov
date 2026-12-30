@@ -1,0 +1,109 @@
+        -:    0:Source:t.h
+        -:    0:Graph:build/x_test-x_test.gcno
+        -:    0:Data:build/x_test-x_test.gcda
+        -:    0:Runs:1
+        -:    1:/* See LICENSE file for copyright and license details. */
+        -:    2:/*
+        -:    3: * Minimal test framework: tests register themselves, failed checks are
+        -:    4: * reported with file and line and do not stop the test.
+        -:    5: *
+        -:    6: *	TEST(name) { CHECK(cond); CHECK_INT(got, want); CHECK_STR(got, want); }
+        -:    7: *
+        -:    8: * The binary runs every test, or those whose name contains argv[1].
+        -:    9: */
+        -:   10:#include <stdio.h>
+        -:   11:#include <stdlib.h>
+        -:   12:#include <string.h>
+        -:   13:
+        -:   14:typedef struct {
+        -:   15:	const char *name;
+        -:   16:	void (*fn)(void);
+        -:   17:} Test;
+        -:   18:
+        -:   19:static Test t_tests[1024];
+        -:   20:static int t_ntests, t_failed, t_skipped;
+        -:   21:
+        -:   22:static void
+       47:   23:t_register(const char *name, void (*fn)(void))
+        -:   24:{
+       47:   25:	if (t_ntests < (int)(sizeof(t_tests) / sizeof(t_tests[0]))) {
+       47:   26:		t_tests[t_ntests].name = name;
+       47:   27:		t_tests[t_ntests++].fn = fn;
+        -:   28:	}
+       47:   29:}
+        -:   30:
+        -:   31:#define TEST(name) \
+        -:   32:	static void name(void); \
+        -:   33:	static void __attribute__((constructor)) t_reg_##name(void) \
+        -:   34:	{ t_register(#name, name); } \
+        -:   35:	static void name(void)
+        -:   36:
+        -:   37:#define T_FAIL(...) do { \
+        -:   38:		printf("# %s:%d: ", __FILE__, __LINE__); \
+        -:   39:		printf(__VA_ARGS__); \
+        -:   40:		printf("\n"); \
+        -:   41:		t_failed++; \
+        -:   42:	} while (0)
+        -:   43:
+        -:   44:#define CHECK(cond) do { \
+        -:   45:		if (!(cond)) \
+        -:   46:			T_FAIL("CHECK(%s) failed", #cond); \
+        -:   47:	} while (0)
+        -:   48:
+        -:   49:#define CHECK_INT(got, want) do { \
+        -:   50:		long long t_g = (long long)(got), t_w = (long long)(want); \
+        -:   51:		if (t_g != t_w) \
+        -:   52:			T_FAIL("%s: got %lld (0x%llx), want %lld (0x%llx)", \
+        -:   53:			       #got, t_g, t_g, t_w, t_w); \
+        -:   54:	} while (0)
+        -:   55:
+        -:   56:#define CHECK_STR(got, want) do { \
+        -:   57:		const char *t_g = (got), *t_w = (want); \
+        -:   58:		if (!t_g || strcmp(t_g, t_w)) \
+        -:   59:			T_FAIL("%s:\n#   got  \"%s\"\n#   want \"%s\"", \
+        -:   60:			       #got, t_g ? t_g : "(null)", t_w); \
+        -:   61:	} while (0)
+        -:   62:
+        -:   63:#define CHECK_MEM(got, gotlen, want, wantlen) do { \
+        -:   64:		size_t t_gl = (gotlen), t_wl = (wantlen); \
+        -:   65:		if (t_gl != t_wl || memcmp((got), (want), t_wl)) \
+        -:   66:			T_FAIL("%s: %zu bytes differ from the %zu wanted", \
+        -:   67:			       #got, t_gl, t_wl); \
+        -:   68:	} while (0)
+        -:   69:
+        -:   70:/* leave the test: it cannot run here */
+        -:   71:#define SKIP(reason) do { \
+        -:   72:		printf("# skip: %s\n", reason); \
+        -:   73:		t_skipped = 1; \
+        -:   74:		return; \
+        -:   75:	} while (0)
+        -:   76:
+        -:   77:static int
+        1:   78:t_main(int argc, char *argv[])
+        -:   79:{
+        1:   80:	int i, before, nrun = 0, nfail = 0, nskip = 0;
+        -:   81:
+        1:   82:	setvbuf(stdout, NULL, _IOLBF, 0);
+       49:   83:	for (i = 0; i < t_ntests; i++) {
+      47*:   84:		if (argc > 1 && !strstr(t_tests[i].name, argv[1]))
+    #####:   85:			continue;
+        -:   86:		/* named first: a crash is attributed to the right test */
+       47:   87:		printf("# %s\n", t_tests[i].name);
+       47:   88:		before = t_failed;
+       47:   89:		t_skipped = 0;
+       47:   90:		t_tests[i].fn();
+       47:   91:		nrun++;
+       47:   92:		if (t_failed != before) {
+    #####:   93:			nfail++;
+    #####:   94:			printf("not ok %s\n", t_tests[i].name);
+       47:   95:		} else if (t_skipped) {
+    #####:   96:			nskip++;
+    #####:   97:			printf("ok %s # SKIP\n", t_tests[i].name);
+        -:   98:		} else {
+       47:   99:			printf("ok %s\n", t_tests[i].name);
+        -:  100:		}
+        -:  101:	}
+        2:  102:	printf("%s: %d tests, %d failed, %d skipped\n",
+        -:  103:	       nfail ? "FAIL" : "PASS", nrun, nfail, nskip);
+        1:  104:	return nfail || !nrun;
+        -:  105:}

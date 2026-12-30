@@ -304,6 +304,7 @@ widecellsok(void)
 #include "t_commits.c"
 #include "t_color.c"
 #include "t_basic.c"
+#include "t_tty.c"
 
 int
 main(int argc, char *argv[])
