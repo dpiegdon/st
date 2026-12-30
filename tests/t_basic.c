@@ -206,3 +206,20 @@ TEST(basic_wide_over_first_half_of_attributed_wide)
 	CHECK_STR(row(0), "\346\226\207");
 	CHECK(widecellsok());
 }
+
+TEST(basic_wrap_flag_of_wide_character_at_the_edge)
+{
+	/*
+	 * the tab leaves the cursor on the second half, still waiting to
+	 * wrap: the flag belongs on the first half, the second stays a
+	 * plain dummy cell (it is not drawn only as such)
+	 */
+	reset(10, 3);
+	feed("12345678\344\270\255\tX");
+	CHECK_INT(cell(9, 0)->mode, ATTR_WDUMMY);
+	CHECK(cell(8, 0)->mode & ATTR_WRAP);
+	CHECK(tlinewrapped(0));
+	CHECK_STR(row(0), "12345678\344\270\255");
+	CHECK_STR(row(1), "X");
+	CHECK(widecellsok());
+}

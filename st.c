@@ -2976,6 +2976,9 @@ check_control_code:
 
 	gp = &term.line[term.c.y][term.c.x];
 	if (IS_SET(MODE_WRAP) && (term.c.state & CURSOR_WRAPNEXT)) {
+		/* on the first cell of a wide character, see tlinewrapped() */
+		if ((gp->mode & ATTR_WDUMMY) && term.c.x > 0)
+			gp--;
 		gp->mode |= ATTR_WRAP;
 		tnewline(1);
 		gp = &term.line[term.c.y][term.c.x];
