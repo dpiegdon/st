@@ -39,18 +39,23 @@ top=..
 # a33d15e build with optimisation and hardening flags
 cc=$(make -C $top -n -B st.o 2>/dev/null)
 ld=$(make -C $top -n -B st 2>/dev/null | grep -e '-o st')
-for flag in '-O2' '-D_FORTIFY_SOURCE=2' '-fstack-protector-strong' '-fPIE'; do
-	check "c_a33d15e_compile_flag_$flag" has "$cc" "$flag"
+for flag in '-O3' '-D_FORTIFY_SOURCE=2' '-fstack-protector-strong' '-fPIE'; do
+	check "c_a33d15e_compile_flag_$flag" has "$cc" " $flag\\( \\|\$\\)"
 done
 for flag in '-pie' '-z,relro' '-z,now'; do
 	check "c_a33d15e_link_flag_$flag" has "$ld" "$flag"
 done
+# the last -O counts: make's own default CFLAGS (-O1) must not follow ours
+check build_optimisation_is_in_effect test \
+	"$(printf '%s\n' "$cc" | grep -o -e ' -O[0-9a-z]*' | tail -n 1)" = ' -O3'
 # plain "make" leaves a stripped binary: no symbols, no debug information
 check build_binary_is_stripped has "$ld" ' -s\( \|$\)'
-# flags from the environment come last, so they win
-cc=$(CFLAGS=-O0 make -C $top -n -B -e st.o 2>/dev/null)
-check c_a33d15e_environment_cflags_take_precedence \
-	has "$cc" '-O2.* -O0'
+# CFLAGS of the user replace the optimisation, not the hardening
+cc=$(make -C $top -n -B st.o CFLAGS=-O0 2>/dev/null)
+check c_a33d15e_user_cflags_take_precedence test \
+	"$(printf '%s\n' "$cc" | grep -o -e ' -O[0-9a-z]*' | tail -n 1)" = ' -O0'
+check c_a33d15e_user_cflags_keep_hardening \
+	has "$cc" '-fstack-protector-strong.* -O0'
 
 # 9458070 ignore build artifacts
 if git -C $top rev-parse --git-dir >/dev/null 2>&1; then

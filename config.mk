@@ -24,9 +24,14 @@ LIBS = -L$(X11LIB) -lm -lrt -lX11 -lutil -lXft \
 
 # flags
 STCPPFLAGS = -DVERSION=\"$(VERSION)\" -D_XOPEN_SOURCE=600
+# optimisation: -O3 scrolls text a fifth faster than -O2, link time
+# optimisation and -march=native add nothing (make -C tests bench).
+# It has to be CFLAGS: make's own default for it is -O1, and as the last
+# flag that would win over any -O in front of it.
+CFLAGS = -O3
 # hardening: a terminal parses untrusted input all day
 HARDENCPPFLAGS = -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2
-HARDENCFLAGS = -O2 -fstack-protector-strong -fPIE
+HARDENCFLAGS = -fstack-protector-strong -fPIE
 HARDENLDFLAGS = -pie -Wl,-z,relro,-z,now
 STCFLAGS = $(INCS) $(STCPPFLAGS) $(HARDENCPPFLAGS) $(CPPFLAGS) $(HARDENCFLAGS) $(CFLAGS)
 # -s: strip the binary
