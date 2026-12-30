@@ -4,6 +4,7 @@ st test suite
 	make -C tests            # everything
 	make -C tests check-term # terminal: parser, screen, selection (no X)
 	make -C tests check-x    # window side, needs an X server
+	make -C tests check-e2e  # the st binary in a window, needs an X server
 	make -C tests check-misc # build flags, terminfo, ignored files
 	make -C tests check-term T=color   # only tests with "color" in the name
 	make -C tests SAN=       # without sanitizers
@@ -35,6 +36,15 @@ x_test.c includes x.c and is linked with st.c plus the accessors of
 st_access.c. It opens a real window: under xvfb-run if that is installed,
 or on the display named by ST_TEST_DISPLAY, otherwise it is skipped. Some
 font tests skip themselves if the fonts they need are not installed.
+
+	x_basic.c    basic coverage of the window side
+
+e2e_test.c starts the st binary of tests/build in a window of its own
+(-w) with a shell script as the program in the terminal, and so covers
+what the others cannot: startup and options, the event loop and when it
+draws, reading the program's output in pieces, the exit of either side.
+The script leaves what it sees in files; the test types into the window,
+resizes and closes it, and reads the pixels. Same X server as x_test.
 
 misc_test.sh checks the build flags (make -n), compiles st.info and looks
 at .gitignore.

@@ -15,7 +15,7 @@ SRC = ../st.c ../st.h ../win.h ../x.c ../arg.h ../emoji.h ../config.def.h
 TERMSRC = term_test.c t.h t_commits.c t_color.c t_basic.c
 XSRC = x_test.c x_basic.c t.h st_access.c
 
-check: check-term check-x check-misc
+check: check-term check-x check-e2e check-misc
 
 # The sources are copied so that the tests always build against
 # config.def.h, whatever config.h the user has.
@@ -31,6 +31,15 @@ $(B)/term_test: $(B)/.src $(TERMSRC)
 $(B)/x_test: $(B)/.src $(XSRC)
 	cat $(B)/st.c st_access.c > $(B)/st_x.c
 	$(CC) $(TCFLAGS) -I$(B) -I. -o $@ x_test.c $(B)/st_x.c $(LIBS)
+
+# the program itself, and the test that runs it in a window of its own
+$(B)/st: $(B)/.src
+	$(CC) $(TCFLAGS) -I$(B) -o $@ $(B)/st.c $(B)/x.c $(LIBS)
+
+$(B)/e2e_test: e2e_test.c t.h
+	mkdir -p $(B)
+	$(CC) -g -O1 -Wall -Wno-unused-function -D_XOPEN_SOURCE=600 $(INCS) -o $@ e2e_test.c \
+		-L$(X11LIB) -lX11
 
 # T=substring runs only the tests whose name contains it
 check-term: $(B)/term_test
@@ -54,10 +63,24 @@ check-x: $(B)/x_test
 			$(B)/x_test.log | head -n 5; \
 		tail -n 15 $(B)/x_test.log; exit 1; }
 
+check-e2e: $(B)/st $(B)/e2e_test
+	@if [ -n "$$ST_TEST_DISPLAY" ]; then \
+		DISPLAY="$$ST_TEST_DISPLAY" $(TENV) \
+			$(B)/e2e_test $(B)/st "$(T)" $(B)/e2e_test.log; \
+	elif command -v xvfb-run >/dev/null 2>&1; then \
+		$(TENV) xvfb-run -a \
+			$(B)/e2e_test $(B)/st "$(T)" $(B)/e2e_test.log; \
+	else \
+		echo "SKIP e2e_test: no xvfb-run (or set ST_TEST_DISPLAY)"; \
+	fi || { echo "--- from $(B)/e2e_test.log"; \
+		grep -E 'ERROR: AddressSanitizer|runtime error' \
+			$(B)/e2e_test.log | head -n 5; \
+		tail -n 15 $(B)/e2e_test.log; exit 1; }
+
 check-misc:
 	sh misc_test.sh
 
 clean:
 	rm -rf $(B)
 
-.PHONY: check check-term check-x check-misc clean
+.PHONY: check check-term check-x check-e2e check-misc clean
