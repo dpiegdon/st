@@ -325,6 +325,48 @@ TEST(tty_write_reads_while_it_waits)
 	free(data);
 }
 
+/*
+ * The same with a pty: a child prints more than the kernel buffers before
+ * it reads, while there is little room left for its input. A write larger
+ * than that room blocks, and then neither side reads.
+ */
+static void
+writetobusychild(void)
+{
+	struct timespec ts = { 0, 600 * 1000 * 1000 };
+	char script[256], *data, *got;
+	size_t len, gotlen;
+
+	data = numbered(3000, "\n", &len);
+	snprintf(script, sizeof(script), "stty raw -echo; exec 3>$f; "
+	         "printf ready; sleep 0.3; head -c 100000 /dev/zero | "
+	         "tr '\\0' x; head -c %zu >&3", len);
+	if (!ttystart(script, NULL))
+		exit(1);
+	/* in case this process is killed; the child has it open */
+	snprintf(script, sizeof(script), "/dev/fd/%d", open(ttytmp, O_RDONLY));
+	unlink(ttytmp);
+	alarm(5);
+	/* fits, then wait for the output to pile up */
+	ttywrite(data, 10240, 1);
+	nanosleep(&ts, NULL);
+	ttywrite(data + 10240, len - 10240, 1);
+	if (ttyfinish() != 0)
+		exit(2);
+	got = slurp(script, &gotlen);
+	exit(gotlen == len && !memcmp(got, data, len) ? 42 : 3);
+}
+
+TEST(tty_write_to_child_that_prints_first)
+{
+	int stat = statusof(writetobusychild);
+
+	/* SIGALRM: st hangs in write() */
+	CHECK_INT(WIFSIGNALED(stat) ? WTERMSIG(stat) : 0, 0);
+	if (WIFEXITED(stat))
+		CHECK_INT(WEXITSTATUS(stat), 42);
+}
+
 TEST(tty_write_crlf)
 {
 	static const struct {

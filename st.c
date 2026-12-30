@@ -940,6 +940,7 @@ ttywriteraw(const char *s, size_t n)
 	fd_set wfd, rfd;
 	ssize_t r;
 	size_t lim = 256;
+	int flags;
 
 	/*
 	 * Remember that we are using a pty, which might be a modem line.
@@ -947,6 +948,14 @@ ttywriteraw(const char *s, size_t n)
 	 * dance.
 	 * FIXME: Migrate the world to Plan 9.
 	 */
+	/*
+	 * Being writable promises room for one byte only. A write of more
+	 * must not wait for the rest: the program may be waiting itself,
+	 * for us to read what it wrote.
+	 */
+	flags = fcntl(cmdfd, F_GETFL);
+	if (flags != -1)
+		fcntl(cmdfd, F_SETFL, flags | O_NONBLOCK);
 	while (n > 0) {
 		FD_ZERO(&wfd);
 		FD_ZERO(&rfd);
@@ -965,16 +974,18 @@ ttywriteraw(const char *s, size_t n)
 			 * default of 256. This seems to be a reasonable value
 			 * for a serial line. Bigger values might clog the I/O.
 			 */
-			if ((r = write(cmdfd, s, (n < lim)? n : lim)) < 0)
-				goto write_error;
+			if ((r = write(cmdfd, s, (n < lim)? n : lim)) < 0) {
+				if (errno != EAGAIN && errno != EINTR)
+					goto write_error;
+				r = 0;
+			}
 			if (r < n) {
 				/*
 				 * We weren't able to write out everything.
 				 * This means the buffer is getting full
-				 * again. Empty it.
+				 * again. It is emptied below, if there is
+				 * something to read.
 				 */
-				if (n < lim)
-					lim = ttyread();
 				n -= r;
 				s += r;
 			} else {
@@ -985,6 +996,8 @@ ttywriteraw(const char *s, size_t n)
 		if (FD_ISSET(cmdfd, &rfd))
 			lim = ttyread();
 	}
+	if (flags != -1)
+		fcntl(cmdfd, F_SETFL, flags);
 	return;
 
 write_error:
