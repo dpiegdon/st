@@ -1329,8 +1329,9 @@ tsetchar(Rune u, const Glyph *attr, int x, int y)
 }
 
 /*
- * Erasing, inserting, deleting and resizing can cut a wide character in
- * two. Blank the half that is left in the first col cells of the row: a
+ * Inserting, deleting and resizing can cut a wide character in two, as
+ * erasing can, see tclearregion(). Blank the half that is left in the
+ * first col cells of the row: a
  * wide cell without its dummy is drawn over its neighbour and shifts the
  * rest of the row.
  */
@@ -1381,7 +1382,19 @@ tclearregion(int x1, int y1, int x2, int y2)
 			gp->mode = 0;
 			gp->u = ' ';
 		}
-		twidefix(term.line[y], term.col);
+		/*
+		 * the halves of wide characters cut at the edges; only
+		 * these: this runs for every row that scrolls in
+		 */
+		gp = term.line[y];
+		if (x1 > 0 && (gp[x1-1].mode & ATTR_WIDE)) {
+			gp[x1-1].u = ' ';
+			gp[x1-1].mode &= ~ATTR_WIDE;
+		}
+		if (x2 < term.col-1 && (gp[x2+1].mode & ATTR_WDUMMY)) {
+			gp[x2+1].u = ' ';
+			gp[x2+1].mode &= ~ATTR_WDUMMY;
+		}
 	}
 }
 
@@ -1400,6 +1413,7 @@ tdeletechar(int n)
 
 	memmove(&line[dst], &line[src], size * sizeof(Glyph));
 	tclearregion(term.col-n, term.c.y, term.col-1, term.c.y);
+	twidefix(line, term.col);
 }
 
 void
@@ -1417,6 +1431,7 @@ tinsertblank(int n)
 
 	memmove(&line[dst], &line[src], size * sizeof(Glyph));
 	tclearregion(src, term.c.y, dst - 1, term.c.y);
+	twidefix(line, term.col);
 }
 
 void
