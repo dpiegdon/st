@@ -39,11 +39,12 @@ top=..
 # a33d15e build with optimisation and hardening flags
 cc=$(make -C $top -n -B st.o 2>/dev/null)
 ld=$(make -C $top -n -B st 2>/dev/null | grep -e '-o st')
-for flag in '-O3' '-D_FORTIFY_SOURCE=2' '-fstack-protector-strong' '-fPIE' \
-	'-Wall' '-Wextra' '-Wformat=2'; do
+for flag in '-O3' '-D_FORTIFY_SOURCE=3' '-fstack-protector-strong' '-fPIE' \
+	'-fstack-clash-protection' '-fcf-protection' \
+	'-ftrivial-auto-var-init=zero' '-Wall' '-Wextra' '-Wformat=2'; do
 	check "c_a33d15e_compile_flag_$flag" has "$cc" " $flag\\( \\|\$\\)"
 done
-for flag in '-pie' '-z,relro' '-z,now'; do
+for flag in '-pie' '-z,relro' '-z,now' '-z,noexecstack'; do
 	check "c_a33d15e_link_flag_$flag" has "$ld" "$flag"
 done
 # the last -O counts: make's own default CFLAGS (-O1) must not follow ours
@@ -58,7 +59,7 @@ check c_a33d15e_user_cflags_take_precedence test \
 check c_a33d15e_user_cflags_keep_hardening \
 	has "$cc" '-fstack-protector-strong.* -O0'
 
-# the real build has no warnings
+# the real build: no warnings, and the flags did what they are for
 dir=$(mktemp -d)
 (cd $top && cp st.c x.c st.h win.h arg.h emoji.h config.def.h config.mk \
 	Makefile "$dir"/)
@@ -69,6 +70,36 @@ else
 	notok build_has_no_warnings
 	grep -e 'error:' -e 'warning:' "$dir"/build.log | head -n 10 |
 		sed 's/^/# /'
+fi
+if [ -x "$dir"/st ] && command -v readelf >/dev/null 2>&1; then
+	dyn=$(readelf -dW "$dir"/st 2>/dev/null)
+	seg=$(readelf -lW "$dir"/st 2>/dev/null)
+	sym=$(readelf -W --dyn-syms "$dir"/st 2>/dev/null)
+	sec=$(readelf -SW "$dir"/st 2>/dev/null)
+	check build_binary_is_pie has "$dyn" 'FLAGS_1.*PIE'
+	check build_binary_binds_now has "$dyn" 'BIND_NOW\|FLAGS_1.*NOW'
+	check build_binary_has_relro has "$seg" 'GNU_RELRO'
+	check build_binary_stack_is_not_executable \
+		has "$seg" 'GNU_STACK.* RW  *0x'
+	check build_binary_has_stack_protector has "$sym" '__stack_chk_fail'
+	check build_binary_is_fortified has \
+		"$(printf '%s\n' "$sym" | grep -v stack_chk)" '_chk'
+	check build_binary_has_no_symbol_table \
+		sh -c "! printf '%s\n' \"\$1\" | grep -q -e '\.symtab\|\.debug_'" - "$sec"
+	case $(uname -m) in
+	x86_64|i?86)
+		# the landing pads of indirect branches; whether they are
+		# enforced is up to the libraries, the kernel and the CPU
+		if command -v objdump >/dev/null 2>&1; then
+			check build_binary_has_branch_landing_pads has \
+				"$(objdump -d "$dir"/st 2>/dev/null)" 'endbr'
+		else
+			skip build_binary_has_branch_landing_pads "no objdump"
+		fi ;;
+	*)	skip build_binary_has_branch_landing_pads "not x86" ;;
+	esac
+else
+	skip build_binary_properties "no build or no readelf"
 fi
 rm -rf "$dir"
 

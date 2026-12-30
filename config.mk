@@ -39,9 +39,11 @@ WARNCFLAGS = -Wall -Wextra -Wformat=2 -Wvla -Wstrict-prototypes \
 	-Wno-unused-parameter -Wno-unused-function -Wno-sign-compare \
 	-Wno-type-limits -Wno-missing-field-initializers
 # hardening: a terminal parses untrusted input all day
-HARDENCPPFLAGS = -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2
-HARDENCFLAGS = -fstack-protector-strong -fPIE
-HARDENLDFLAGS = -pie -Wl,-z,relro,-z,now
+# (-fcf-protection is for x86 only: remove it elsewhere)
+HARDENCPPFLAGS = -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3
+HARDENCFLAGS = -fstack-protector-strong -fstack-clash-protection \
+	-fcf-protection -ftrivial-auto-var-init=zero -fPIE
+HARDENLDFLAGS = -pie -Wl,-z,relro,-z,now,-z,noexecstack
 STCFLAGS = $(INCS) $(STCPPFLAGS) $(HARDENCPPFLAGS) $(CPPFLAGS) $(WARNCFLAGS) $(HARDENCFLAGS) $(CFLAGS)
 # -s: strip the binary
 STLDFLAGS = $(LIBS) $(HARDENLDFLAGS) -s $(LDFLAGS)
