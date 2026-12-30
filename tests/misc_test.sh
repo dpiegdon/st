@@ -75,6 +75,14 @@ if command -v tic >/dev/null 2>&1 && command -v infocmp >/dev/null 2>&1; then
 	check c_4511953_terminfo_Se_resets_cursor_style has "$info" 'Se=\\E\[0 q,'
 	check terminfo_Ss_sets_cursor_style has "$info" 'Ss=\\E\[%p1%d q,'
 	check terminfo_256_colors has "$info" 'colors#\(256\|0x100\),'
+	# 24 bit color: Tc for tmux, setrgbf and setrgbb for tmux and others
+	check terminfo_Tc has "$info" '^	Tc,'
+	check terminfo_setrgbf has "$info" 'setrgbf=\\E\[38;2;%p1%d;%p2%d;%p3%dm,'
+	check terminfo_setrgbb has "$info" 'setrgbb=\\E\[48;2;%p1%d;%p2%d;%p3%dm,'
+	for t in st st-256color st-meta st-meta-256color st-bs st-bs-256color; do
+		check "terminfo_${t}_has_setrgbf" \
+			sh -c "TERMINFO=$dir infocmp -x -1 $t | grep -q setrgbf="
+	done
 	rm -rf "$dir"
 else
 	skip terminfo "no tic or infocmp"

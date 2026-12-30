@@ -271,3 +271,10 @@ TEST(color_colon_in_other_sequences)
 	feed("\033[2;4HY");
 	CHECK_INT(cell(3, 1)->u, 'Y');
 }
+
+TEST(color_24bit_is_announced_to_programs)
+{
+	reset(20, 3);
+	/* what programs look at that do not know the terminal by name */
+	CHECK_STR(shell("printf '%s' \"$COLORTERM\""), "truecolor");
+}
