@@ -1429,3 +1429,38 @@ TEST(basic_cursor_behind_wide_character_at_the_edge)
 	CHECK_STR(row(0), "12345678\346\226\207");
 	CHECK(widecellsok());
 }
+
+TEST(basic_escape_sequences_with_intermediate_bytes)
+{
+	/* nothing of a sequence st does not know is printed */
+	static const char *seq[] = {
+		"\033 F", "\033 G",       /* 7 and 8 bit controls */
+		"\033 L", "\033-A", "\033.A", "\033/A", "\033$B",
+		"\033$(D", "\033!@", "\033\"C", "\033&4", "\033 !F",
+	};
+	size_t i;
+
+	for (i = 0; i < LEN(seq); i++) {
+		reset(20, 3);
+		feed(seq[i]);
+		CHECK_INT(term.esc, 0);
+		feed("x");
+		if (strcmp(row(0), "x"))
+			T_FAIL("sequence %zu leaves \"%s\"", i, row(0));
+	}
+	/* control characters in it are carried out, CAN ends it */
+	reset(20, 3);
+	feed("ab\033 \bFc");
+	CHECK_STR(row(0), "ac");
+	feed("\r\033[2K\033 \030Fd");
+	CHECK_STR(row(0), "Fd");
+	/* a new sequence takes its place */
+	feed("\r\033[2K\033 \033[1me");
+	CHECK_INT(cell(0, 0)->mode, ATTR_BOLD);
+	CHECK_STR(row(0), "e");
+	/* the known ones are what they were */
+	reset(5, 2);
+	feed("\033#8\033(0q\033(Bq");
+	CHECK_STR(row(1), "EEEEE");
+	CHECK_STR(row(0), "\342\224\200qEEE");
+}

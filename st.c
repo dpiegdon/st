@@ -84,6 +84,7 @@ enum escape_state {
 	ESC_STR_END    = 16, /* a final string was encountered */
 	ESC_TEST       = 32, /* Enter in test mode */
 	ESC_UTF8       = 64,
+	ESC_SKIP       = 128, /* unknown, with intermediate bytes */
 };
 
 typedef struct {
@@ -2431,7 +2432,7 @@ tcontrolcode(uchar ascii)
 		break;
 	case '\033': /* ESC */
 		csireset();
-		term.esc &= ~(ESC_CSI|ESC_ALTCHARSET|ESC_TEST);
+		term.esc &= ~(ESC_CSI|ESC_ALTCHARSET|ESC_TEST|ESC_SKIP);
 		term.esc |= ESC_START;
 		return;
 	case '\016': /* SO (LS1 -- Locking shift 1) */
@@ -2586,6 +2587,11 @@ eschandle(uchar ascii)
 	default:
 		fprintf(stderr, "erresc: unknown sequence ESC 0x%02X '%c'\n",
 			(uchar) ascii, isprint(ascii)? ascii:'.');
+		if (BETWEEN(ascii, 0x20, 0x2f)) {
+			/* an intermediate byte: the sequence goes on */
+			term.esc |= ESC_SKIP;
+			return 0;
+		}
 		break;
 	}
 	return 1;
@@ -2966,6 +2972,10 @@ check_control_code:
 			tdeftran(u);
 		} else if (term.esc & ESC_TEST) {
 			tdectest(u);
+		} else if (term.esc & ESC_SKIP) {
+			/* up to the final byte, which is not printed */
+			if (BETWEEN(u, 0x20, 0x2f))
+				return;
 		} else {
 			if (!eschandle(u))
 				return;
