@@ -3017,6 +3017,9 @@ check_control_code:
 			}
 			gp[1].u = '\0';
 			gp[1].mode = ATTR_WDUMMY;
+		} else {
+			/* a single column has no room for a wide cell */
+			gp->mode &= ~ATTR_WIDE;
 		}
 	}
 	if (term.c.x+width < term.col) {

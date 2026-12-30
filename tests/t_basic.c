@@ -186,6 +186,18 @@ randominput(char *buf, size_t siz)
 }
 
 /* found by these tests */
+TEST(basic_wide_character_in_one_column)
+{
+	/* no room for two cells: it must not claim them */
+	reset(1, 4);
+	feed("\344\270\255");
+	CHECK(widecellsok());
+	CHECK_INT(cell(0, term.c.y)->u, 0x4e2d);
+	CHECK(!(cell(0, term.c.y)->mode & ATTR_WIDE));
+	feed("\033[?7l\344\270\255\360\237\221\215\360\237\217\275");
+	CHECK(widecellsok());
+}
+
 TEST(basic_wide_over_first_half_of_attributed_wide)
 {
 	/* the wide character at 1-2 is bold: its second half must go too */
