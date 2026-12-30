@@ -8,6 +8,7 @@ st test suite
 	make -C tests check-misc # build flags, terminfo, ignored files
 	make -C tests check-term T=color   # only tests with "color" in the name
 	make -C tests SAN=       # without sanitizers
+	make -C tests coverage   # lines of st.c and x.c the suite runs
 	make -C tests clean
 
 Everything lives in this directory and no file of st itself knows about

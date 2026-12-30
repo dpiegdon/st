@@ -34,7 +34,7 @@ $(B)/x_test: $(B)/.src $(XSRC)
 
 # the program itself, and the test that runs it in a window of its own
 $(B)/st: $(B)/.src
-	$(CC) $(TCFLAGS) -I$(B) -o $@ $(B)/st.c $(B)/x.c $(LIBS)
+	$(CC) $(TCFLAGS) -I$(B) -o $@ $(B)/st.c $(B)/x.c $(STCOV) $(LIBS)
 
 $(B)/e2e_test: e2e_test.c t.h
 	mkdir -p $(B)
@@ -80,7 +80,12 @@ check-e2e: $(B)/st $(B)/e2e_test
 check-misc:
 	sh misc_test.sh
 
+# lines of st.c and x.c the suite runs; "sh coverage.sh list" also
+# writes those it does not to build/uncovered.txt
+coverage:
+	sh coverage.sh
+
 clean:
 	rm -rf $(B)
 
-.PHONY: check check-term check-x check-e2e check-misc clean
+.PHONY: check check-term check-x check-e2e check-misc coverage clean
