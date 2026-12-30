@@ -2305,6 +2305,8 @@ tdumpline(int n)
 	end = &bp[MIN(tlinelen(n), term.col) - 1];
 	if (bp != end || bp->u != ' ') {
 		for ( ; bp <= end; ++bp) {
+			if (bp->mode & ATTR_WDUMMY)
+				continue;
 			if ((len = clusterget(bp->u, &cp))) {
 				for (i = 0; i < len; i++)
 					tprinter(buf, utf8encode(cp[i], buf));

@@ -234,6 +234,25 @@ TEST(basic_word_snap_crosses_wrap_pad)
 	free(s);
 }
 
+TEST(basic_dump_has_no_nul_for_wide_characters)
+{
+	static const char want[] = "a\344\270\255b\360\237\221\215c\n";
+	const char *out;
+	size_t len = 0;
+	char buf[256];
+	ssize_t n;
+
+	reset(20, 3);
+	feed("a\344\270\255b\360\237\221\215c");
+	ioopen();
+	feed("\033[1i");
+	while ((n = read(iord, buf + len, sizeof(buf) - len)) > 0)
+		len += n;
+	out = ioread();
+	(void)out;
+	CHECK_MEM(buf, len, want, sizeof(want) - 1);
+}
+
 TEST(basic_wide_character_in_one_column)
 {
 	/* no room for two cells: it must not claim them */
