@@ -2852,7 +2852,7 @@ tcluster(Rune u, int width)
 	if (gc.x + 2 < term.col) {
 		tmoveto(gc.x + 2, gc.y);
 	} else {
-		tmoveto(gc.x, gc.y);
+		tmoveto(term.col - 1, gc.y);
 		term.c.state |= CURSOR_WRAPNEXT;
 	}
 	gc.cx = term.c.x;
@@ -3039,6 +3039,8 @@ check_control_code:
 	if (term.c.x+width < term.col) {
 		tmoveto(term.c.x+width, term.c.y);
 	} else {
+		/* in the last column, also behind a wide character */
+		term.c.x = term.col - 1;
 		term.c.state |= CURSOR_WRAPNEXT;
 	}
 	gc.cx = term.c.x;

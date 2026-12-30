@@ -1367,3 +1367,65 @@ TEST(basic_wrap_flag_of_wide_character_at_the_edge)
 	CHECK_STR(row(1), "X");
 	CHECK(widecellsok());
 }
+
+TEST(basic_cursor_behind_wide_character_at_the_edge)
+{
+	/*
+	 * a wide character in the last two columns leaves the cursor in the
+	 * last column, waiting to wrap, as a narrow one does (and as xterm
+	 * does): what moves relative to the cursor depends on it
+	 */
+	reset(10, 3);
+	feed("12345678\344\270\255");
+	CHECK_INT(term.c.x, 9);
+	CHECK(term.c.state & CURSOR_WRAPNEXT);
+	feed("\033[6n");
+	CHECK_STR(ttyout(), "\033[1;10R");
+	draw();
+	CHECK_INT(rec.cursorx, 8);
+	feed("\bX");
+	CHECK_STR(row(0), "12345678X");
+	CHECK_INT(term.c.x, 9);
+	CHECK(widecellsok());
+
+	reset(10, 3);
+	feed("12345678\344\270\255\033[2DX");
+	CHECK_STR(row(0), "1234567X\344\270\255");
+
+	reset(10, 3);
+	feed("\r\n12345678\344\270\255\033[AX");
+	CHECK_INT(cell(9, 0)->u, 'X');
+
+	/* it still wraps, and the row is marked on the first cell */
+	reset(10, 3);
+	feed("12345678\344\270\255Q");
+	CHECK_STR(row(0), "12345678\344\270\255");
+	CHECK_STR(row(1), "Q");
+	CHECK(tlinewrapped(0));
+	CHECK_INT(cell(9, 0)->mode, ATTR_WDUMMY);
+
+	/* a cell that becomes wide there */
+	reset(10, 3);
+	feed("12345678\342\232\240\357\270\217");
+	CHECK_INT(term.c.x, 9);
+	CHECK(term.c.state & CURSOR_WRAPNEXT);
+	feed("\bX");
+	CHECK_STR(row(0), "12345678X");
+
+	/* and what joins the character is still added to it */
+	reset(10, 3);
+	feed("12345678\360\237\221\215\360\237\217\275Q");
+	CHECK_STR(row(0), "12345678\360\237\221\215\360\237\217\275");
+	CHECK_STR(row(1), "Q");
+	reset(10, 3);
+	feed("12345678\344\270\255\314\201Q");
+	CHECK_STR(row(0), "12345678\344\270\255\314\201");
+	CHECK_STR(row(1), "Q");
+	CHECK(widecellsok());
+
+	/* without autowrap the next one replaces it */
+	reset(10, 3);
+	feed("\033[?7l12345678\344\270\255\346\226\207");
+	CHECK_STR(row(0), "12345678\346\226\207");
+	CHECK(widecellsok());
+}
