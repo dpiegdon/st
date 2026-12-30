@@ -141,6 +141,7 @@ typedef struct {
 	char priv;
 	int arg[ESC_ARG_SIZ];
 	int narg;              /* nb of args */
+	uint sub;              /* bit i: arg i follows a colon (sub-parameter) */
 	char mode[2];
 } CSIEscape;
 
@@ -205,6 +206,7 @@ static void tfulldirt(void);
 static void tcontrolcode(uchar );
 static void tdectest(char );
 static void tdefutf8(char);
+static int tsubparams(const int *, int, int);
 static int32_t tdefcolor(const int *, int *, int);
 static void tdeftran(char);
 static void tstrsequence(uchar);
@@ -1188,9 +1190,9 @@ csiparse(void)
 {
 	char *p = csiescseq.buf, *np;
 	long int v;
-	int sep = ';'; /* colon or semi-colon, but not both */
 
 	csiescseq.narg = 0;
+	csiescseq.sub = 0;
 	if (*p == '?') {
 		csiescseq.priv = 1;
 		p++;
@@ -1209,10 +1211,14 @@ csiparse(void)
 		LIMIT(v, -65535, 65535);
 		csiescseq.arg[csiescseq.narg++] = v;
 		p = np;
-		if (sep == ';' && *p == ':')
-			sep = ':'; /* allow override to colon once */
-		if (*p != sep || csiescseq.narg == ESC_ARG_SIZ)
+		/*
+		 * a colon starts a sub-parameter of the argument before
+		 * it, as in the colors of SGR ("38:2::r:g:b")
+		 */
+		if ((*p != ';' && *p != ':') || csiescseq.narg == ESC_ARG_SIZ)
 			break;
+		if (*p == ':')
+			csiescseq.sub |= 1u << csiescseq.narg;
 		p++;
 	}
 	csiescseq.mode[0] = *p++;
@@ -1359,31 +1365,66 @@ tdeleteline(int n)
 		tscrollup(term.c.y, n);
 }
 
+/* number of sub-parameters (arguments joined by colons) behind attr[i] */
+int
+tsubparams(const int *attr, int i, int l)
+{
+	int n = 0;
+
+	if (attr != csiescseq.arg)
+		return 0;
+	while (i + n + 1 < l && (csiescseq.sub & (1u << (i + n + 1))))
+		n++;
+	return n;
+}
+
+/*
+ * Color of SGR 38, 48 and 58, in one of the forms
+ *	38;5;idx  38;2;r;g;b              (xterm, what most programs send)
+ *	38:5:idx  38:2:r:g:b  38:2:cs:r:g:b[:...]   (ITU T.416, cs may be empty)
+ * Returns the color or -1; *npar is moved to the last argument of the
+ * color, also if the color is bad, so that its parts are never taken for
+ * attributes.
+ */
 int32_t
 tdefcolor(const int *attr, int *npar, int l)
 {
 	int32_t idx = -1;
+	int n, type = *npar + 1, first;
 	uint r, g, b;
 
-	if (*npar + 1 >= l) {
-		fprintf(stderr,
-			"erresc(38): Incorrect number of parameters (%d)\n",
-			*npar);
-		return idx;
+	if ((n = tsubparams(attr, *npar, l)) > 0) {
+		/* colon form: the color is all of the sub-parameters */
+		l = type + n;
+		*npar = l - 1;
+		first = (n >= 5) ? type + 2 : type + 1; /* skip color space */
+	} else {
+		first = type + 1;
+		/* a color cut short ends the sequence */
+		if (type >= l ||
+		    (attr[type] == 2 && type + 3 >= l) ||
+		    (attr[type] == 5 && type + 1 >= l)) {
+			fprintf(stderr,
+				"erresc(38): Incorrect number of parameters (%d)\n",
+				*npar);
+			*npar = l - 1;
+			return idx;
+		}
 	}
 
-	switch (attr[*npar + 1]) {
+	switch (attr[type]) {
 	case 2: /* direct color in RGB space */
-		if (*npar + 4 >= l) {
+		if (first + 2 >= l) {
 			fprintf(stderr,
 				"erresc(38): Incorrect number of parameters (%d)\n",
 				*npar);
 			break;
 		}
-		r = attr[*npar + 2];
-		g = attr[*npar + 3];
-		b = attr[*npar + 4];
-		*npar += 4;
+		r = attr[first];
+		g = attr[first + 1];
+		b = attr[first + 2];
+		if (n == 0)
+			*npar = first + 2;
 		if (!BETWEEN(r, 0, 255) || !BETWEEN(g, 0, 255) || !BETWEEN(b, 0, 255))
 			fprintf(stderr, "erresc: bad rgb color (%u,%u,%u)\n",
 				r, g, b);
@@ -1391,17 +1432,18 @@ tdefcolor(const int *attr, int *npar, int l)
 			idx = TRUECOLOR(r, g, b);
 		break;
 	case 5: /* indexed color */
-		if (*npar + 2 >= l) {
+		if (type + 1 >= l) {
 			fprintf(stderr,
 				"erresc(38): Incorrect number of parameters (%d)\n",
 				*npar);
 			break;
 		}
-		*npar += 2;
-		if (!BETWEEN(attr[*npar], 0, 255))
-			fprintf(stderr, "erresc: bad fgcolor %d\n", attr[*npar]);
+		if (n == 0)
+			*npar = type + 1;
+		if (!BETWEEN(attr[type + 1], 0, 255))
+			fprintf(stderr, "erresc: bad fgcolor %d\n", attr[type + 1]);
 		else
-			idx = attr[*npar];
+			idx = attr[type + 1];
 		break;
 	case 0: /* implemented defined (only foreground) */
 	case 1: /* transparent */
@@ -1409,7 +1451,7 @@ tdefcolor(const int *attr, int *npar, int l)
 	case 4: /* direct color in CMYK space */
 	default:
 		fprintf(stderr,
-		        "erresc(38): gfx attr %d unknown\n", attr[*npar]);
+		        "erresc(38): gfx attr %d unknown\n", attr[type]);
 		break;
 	}
 
@@ -1447,7 +1489,11 @@ tsetattr(const int *attr, int l)
 			term.c.attr.mode |= ATTR_ITALIC;
 			break;
 		case 4:
-			term.c.attr.mode |= ATTR_UNDERLINE;
+			/* 4:0 is no underline, 4:n one of the underline styles */
+			if (tsubparams(attr, i, l) > 0 && attr[i + 1] == 0)
+				term.c.attr.mode &= ~ATTR_UNDERLINE;
+			else
+				term.c.attr.mode |= ATTR_UNDERLINE;
 			break;
 		case 5: /* slow blink */
 			/* FALLTHROUGH */
@@ -1504,6 +1550,8 @@ tsetattr(const int *attr, int l)
 			 * instead eat up a following "5;n" or "2;r;g;b". */
 			tdefcolor(attr, &i, l);
 			break;
+		case 59: /* default underline color */
+			break;
 		default:
 			if (BETWEEN(attr[i], 30, 37)) {
 				term.c.attr.fg = attr[i] - 30;
@@ -1521,6 +1569,8 @@ tsetattr(const int *attr, int l)
 			}
 			break;
 		}
+		/* sub-parameters are part of their attribute, never one */
+		i += tsubparams(attr, i, l);
 	}
 }
 
