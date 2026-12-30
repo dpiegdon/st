@@ -13,7 +13,7 @@ TENV = ASAN_OPTIONS=detect_leaks=0 LC_ALL=C.UTF-8
 B = build
 SRC = ../st.c ../st.h ../win.h ../x.c ../arg.h ../emoji.h ../config.def.h
 TERMSRC = term_test.c t.h t_commits.c t_color.c t_basic.c
-XSRC = x_test.c x_basic.c t.h st_access.c
+XSRC = x_test.c x_basic.c x_more.c t.h st_access.c
 
 check: check-term check-x check-e2e check-misc
 

@@ -452,6 +452,7 @@ TEST(c_3cd584a_only_wanted_keyboard_shortcuts)
 }
 
 #include "x_basic.c"
+#include "x_more.c"
 
 int
 main(int argc, char *argv[])
