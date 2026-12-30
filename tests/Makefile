@@ -30,7 +30,7 @@ $(B)/term_test: $(B)/.src $(TERMSRC)
 
 $(B)/x_test: $(B)/.src $(XSRC)
 	cat $(B)/st.c st_access.c > $(B)/st_x.c
-	$(CC) $(TCFLAGS) -I$(B) -I. -o $@ x_test.c $(B)/st_x.c $(LIBS)
+	$(CC) $(TCFLAGS) -pthread -I$(B) -I. -o $@ x_test.c $(B)/st_x.c $(LIBS)
 
 # the program itself, and the test that runs it in a window of its own
 $(B)/st: $(B)/.src

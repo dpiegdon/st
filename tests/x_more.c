@@ -7,6 +7,9 @@
  * The other client is a second connection to the X server in the same
  * process: the tests decide who runs when, so there are no races.
  */
+#include <poll.h>
+#include <pthread.h>
+#include <sys/ioctl.h>
 
 enum { PEER_IDLE, PEER_SENDING, PEER_LAST, PEER_DONE, PEER_REFUSED };
 
@@ -27,21 +30,56 @@ typedef struct {
 static char *got;               /* what st wrote to its child */
 static size_t ngot;
 
-/* read the tty all the time: st blocks when the pipe is full */
+/*
+ * The tty of the tests is a pipe and st types a paste in one go: a
+ * thread reads it meanwhile, or st would wait for room forever.
+ */
+static pthread_t reader;
+static pthread_mutex_t gotlock = PTHREAD_MUTEX_INITIALIZER;
+static int reading, readerstop;
+
+static void *
+readtty(void *arg)
+{
+	struct pollfd pfd = { .fd = ttyrd, .events = POLLIN };
+	static char buf[65536];
+	ssize_t n;
+
+	while (!readerstop) {
+		if (poll(&pfd, 1, 5) <= 0)
+			continue;
+		pthread_mutex_lock(&gotlock);
+		if ((n = read(ttyrd, buf, sizeof(buf))) > 0) {
+			got = xrealloc(got, ngot + n + 1);
+			memcpy(got + ngot, buf, n);
+			ngot += n;
+			got[ngot] = '\0';
+		}
+		pthread_mutex_unlock(&gotlock);
+	}
+	return NULL;
+}
+
+/* wait until everything st wrote is in got */
 static void
 drain(void)
 {
-	const char *s;
-	size_t len;
+	struct timespec ts = { 0, 1000 * 1000 };
+	int n = 1;
 
-	for (;;) {
-		s = ttyout(&len);
-		if (!len)
-			return;
-		got = xrealloc(got, ngot + len + 1);
-		memcpy(got + ngot, s, len);
-		ngot += len;
-		got[ngot] = '\0';
+	if (!reading) {
+		readerstop = 0;
+		if (pthread_create(&reader, NULL, readtty, NULL))
+			die("no thread to read the tty\n");
+		reading = 1;
+	}
+	while (n) {
+		pthread_mutex_lock(&gotlock);
+		if (ioctl(ttyrd, FIONREAD, &n) < 0)
+			n = 0;
+		pthread_mutex_unlock(&gotlock);
+		if (n)
+			nanosleep(&ts, NULL);
 	}
 }
 
@@ -49,8 +87,24 @@ static void
 gotreset(void)
 {
 	drain();
+	pthread_mutex_lock(&gotlock);
 	got = xrealloc(got, 1);
 	got[0] = '\0';
+	ngot = 0;
+	pthread_mutex_unlock(&gotlock);
+}
+
+static void
+gotend(void)
+{
+	if (reading) {
+		drain();
+		readerstop = 1;
+		pthread_join(reader, NULL);
+		reading = 0;
+	}
+	free(got);
+	got = NULL;
 	ngot = 0;
 }
 
@@ -244,9 +298,7 @@ pasteend(Peer *p)
 	ststep(1000);
 	selclear();
 	clear();
-	gotreset();
-	free(got);
-	got = NULL;
+	gotend();
 	CHECK_INT(nxerror, 0);
 	nxerror = 0;
 }
@@ -304,11 +356,15 @@ TEST(x_incr_paste_chunk_sizes)
 				chunk[i] < 10 ? 200 : 5 * BUFSIZ + 5, chunk[i]);
 }
 
-TEST(x_incr_paste_is_bracketed_by_chunk)
+/*
+ * A selection that arrives in pieces is one paste: collected and typed
+ * when it is complete, in one pair of brackets.
+ */
+TEST(x_incr_paste_is_one_paste)
 {
 	Peer p;
-	size_t len = 300 * 1024, chunk = 16 * 1024, i, n = 0;
-	char *data, *want, *typ;
+	size_t len = 300 * 1024;
+	char *data, *want;
 
 	if (!peeropen(&p))
 		SKIP("no second connection to the X server");
@@ -316,26 +372,139 @@ TEST(x_incr_paste_is_bracketed_by_chunk)
 	gotreset();
 	test_feed("\033[?2004h");
 	data = pattern(len);
+	want = typed(data, len, "\033[200~", "\033[201~");
+	peerown(&p, XA_PRIMARY, data, len, 16 * 1024);
+	selpaste(NULL);
+	transfer(&p, INT_MAX);
+	CHECK_INT(p.state, PEER_DONE);
+	CHECK_INT(count(got, "\033[200~"), 1);
+	CHECK_INT(count(got, "\033[201~"), 1);
+	CHECK_MEM(got, ngot, want, strlen(want));
+	free(data);
+	free(want);
+	pasteend(&p);
+}
+
+TEST(x_incr_paste_is_typed_when_complete)
+{
+	Peer p;
+	size_t len = 10000;
+	char *data, *want;
+
+	if (!peeropen(&p))
+		SKIP("no second connection to the X server");
+	if (!XKeysymToKeycode(xw.dpy, XK_a))
+		SKIP("the keyboard has no key a");
+	clear();
+	gotreset();
+	test_feed("\033[?2004h");
+	data = pattern(len);
+	want = typed(data, len, "a\033[200~", "\033[201~");
+	peerown(&p, XA_PRIMARY, data, len, 1000);
+	selpaste(NULL);
+	transfer(&p, 3);
+	CHECK_INT(p.nchunks, 3);
+	/* nothing so far: no bracket is open, no part is on its way */
+	CHECK_STR(got, "");
+	/* what is typed meanwhile is not mixed into the paste */
+	press(XK_a, 0);
+	drain();
+	CHECK_STR(got, "a");
+	transfer(&p, INT_MAX);
+	CHECK_INT(p.state, PEER_DONE);
+	CHECK_MEM(got, ngot, want, strlen(want));
+	free(data);
+	free(want);
+	pasteend(&p);
+}
+
+/* the mode counts when the paste is typed */
+TEST(x_incr_paste_brackets_follow_the_mode)
+{
+	Peer p;
+	size_t len = 5000;
+	char *data, *want;
+
+	if (!peeropen(&p))
+		SKIP("no second connection to the X server");
+	clear();
+	gotreset();
+	test_feed("\033[?2004h");
+	data = pattern(len);
+	want = typed(data, len, "", "");
+	peerown(&p, XA_PRIMARY, data, len, 1000);
+	selpaste(NULL);
+	transfer(&p, 2);
+	test_feed("\033[?2004l");
+	transfer(&p, INT_MAX);
+	CHECK_INT(p.state, PEER_DONE);
+	CHECK_MEM(got, ngot, want, len);
+	free(data);
+	free(want);
+	pasteend(&p);
+}
+
+/* control characters are dropped from every piece (dee2850) */
+TEST(x_incr_paste_cannot_end_the_brackets)
+{
+	static const char data[] = "ab\033[201~rm -rf x\n\033[200~c\033\007d\t";
+	Peer p;
+	size_t chunk;
+
+	for (chunk = 1; chunk <= 4; chunk++) {
+		if (!peeropen(&p))
+			SKIP("no second connection to the X server");
+		clear();
+		gotreset();
+		test_feed("\033[?2004h");
+		peerown(&p, XA_PRIMARY, data, sizeof(data) - 1, chunk);
+		selpaste(NULL);
+		transfer(&p, INT_MAX);
+		CHECK_INT(p.state, PEER_DONE);
+		CHECK_STR(got, "\033[200~ab[201~rm -rf x\r[200~cd\t\033[201~");
+		pasteend(&p);
+	}
+}
+
+/*
+ * What is collected is limited: a very large selection is typed in
+ * parts of INCR_MAX bytes and more, each in its own brackets. Nothing
+ * is lost and nothing is outside of brackets.
+ */
+TEST(x_incr_paste_very_large_is_typed_in_parts)
+{
+	Peer p;
+	size_t len = INCR_MAX + INCR_MAX / 2, chunk = 200 * 1024, n, i, part;
+	char *data, *typ, *q;
+
+	if (!peeropen(&p))
+		SKIP("no second connection to the X server");
+	clear();
+	gotreset();
+	test_feed("\033[?2004h");
+	data = pattern(len);
+	typ = typed(data, len, "", "");
 	peerown(&p, XA_PRIMARY, data, len, chunk);
 	selpaste(NULL);
 	transfer(&p, INT_MAX);
 	CHECK_INT(p.state, PEER_DONE);
-	/*
-	 * Every chunk has its brackets, and so has the empty one at the
-	 * end: none stays open if the owner never finishes (dee2850).
-	 */
-	want = xmalloc(len + 12 * (len / chunk + 2) + 1);
-	for (i = 0; i < len; i += chunk) {
-		typ = typed(data + i, MIN(chunk, len - i), "\033[200~", "\033[201~");
-		memcpy(want + n, typ, strlen(typ));
-		n += strlen(typ);
-		free(typ);
+	CHECK_INT(count(got, "\033[200~"), 2);
+	CHECK_INT(count(got, "\033[201~"), 2);
+	CHECK_INT(ngot, len + 24);
+	/* the text without the brackets, each part in a pair of them */
+	for (q = got, n = 0, i = 0; i < 2 && ngot == len + 24; i++) {
+		CHECK(!memcmp(q, "\033[200~", 6));
+		q += 6;
+		for (part = 0; memcmp(q + part, "\033[201~", 6); part++)
+			;
+		CHECK(i > 0 || part >= INCR_MAX);
+		CHECK(n + part <= len && !memcmp(q, typ + n, part));
+		n += part;
+		q += part + 6;
 	}
-	memcpy(want + n, "\033[200~\033[201~", 12);
-	n += 12;
-	CHECK_MEM(got, ngot, want, n);
+	CHECK(ngot != len + 24 || n == len);
 	free(data);
-	free(want);
+	free(typ);
 	pasteend(&p);
 }
 
@@ -772,8 +941,9 @@ TEST(x_incr_paste_owner_disappears)
 
 	if (!brokenpaste(&p, data, 10 * chunk, chunk))
 		SKIP("no second connection to the X server");
-	/* what arrived was typed, once */
-	CHECK_MEM(got, ngot, want, 3 * chunk);
+	/* half a paste is none: "rm -rf /tmp/x" is not cut to "rm -rf /" */
+	CHECK_STR(got, "");
+	CHECK(want != NULL);
 
 	/* the next paste works */
 	gotreset();

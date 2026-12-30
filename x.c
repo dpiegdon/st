@@ -69,6 +69,9 @@ static void ttysend(const Arg *);
 #define TITLE_MAX        4096 /* bytes of a window or icon title */
 #define RUNE_MAX         0x10FFFF
 
+/* bytes of a selection in pieces (INCR) that are collected at most */
+#define INCR_MAX (4 * 1024 * 1024)
+
 /* XEMBED messages */
 #define XEMBED_FOCUS_IN  4
 #define XEMBED_FOCUS_OUT 5
@@ -118,6 +121,9 @@ typedef struct {
 typedef struct {
 	Atom xtarget;
 	char *primary, *clipboard;
+	char *incr;             /* selection that arrives in pieces (INCR) */
+	size_t incrlen, incrsiz;
+	int incring;            /* such a transfer is going on */
 	struct timespec tclick1;
 	struct timespec tclick2;
 } XSelection;
@@ -184,6 +190,8 @@ static void bpress(XEvent *);
 static void bmotion(XEvent *);
 static void propnotify(XEvent *);
 static void selnotify(XEvent *);
+static void selincrtype(void);
+static void selincrend(void);
 static void selclear_(XEvent *);
 static void selrequest(XEvent *);
 static void setsel(char *, Time);
@@ -303,6 +311,7 @@ clippaste(const Arg *dummy)
 	Atom clipboard;
 
 	clipboard = XInternAtom(xw.dpy, "CLIPBOARD", 0);
+	selincrend();
 	XConvertSelection(xw.dpy, clipboard, xsel.xtarget, clipboard,
 			xw.win, CurrentTime);
 }
@@ -310,6 +319,7 @@ clippaste(const Arg *dummy)
 void
 selpaste(const Arg *dummy)
 {
+	selincrend();
 	XConvertSelection(xw.dpy, XA_PRIMARY, xsel.xtarget, XA_PRIMARY,
 			xw.win, CurrentTime);
 }
@@ -538,7 +548,7 @@ propnotify(XEvent *e)
 	Atom clipboard = XInternAtom(xw.dpy, "CLIPBOARD", 0);
 
 	xpev = &e->xproperty;
-	if (xpev->state == PropertyNewValue &&
+	if (xsel.incring && xpev->state == PropertyNewValue &&
 			(xpev->atom == XA_PRIMARY ||
 			 xpev->atom == clipboard)) {
 		selnotify(e);
@@ -589,11 +599,12 @@ selnotify(XEvent *e)
 			 * If there is some PropertyNotify with no data, then
 			 * this is the signal of the selection owner that all
 			 * data has been transferred. We won't need to receive
-			 * PropertyNotify events anymore.
+			 * PropertyNotify events anymore: paste it.
 			 */
-			MODBIT(xw.attrs.event_mask, 0, PropertyChangeMask);
-			XChangeWindowAttributes(xw.dpy, xw.win, CWEventMask,
-					&xw.attrs);
+			selincrtype();
+			selincrend();
+			XFree(data);
+			break;
 		}
 
 		if (type == incratom) {
@@ -605,6 +616,7 @@ selnotify(XEvent *e)
 			MODBIT(xw.attrs.event_mask, 1, PropertyChangeMask);
 			XChangeWindowAttributes(xw.dpy, xw.win, CWEventMask,
 					&xw.attrs);
+			xsel.incring = 1;
 
 			/*
 			 * Deleting the property is the transfer start signal.
@@ -634,9 +646,10 @@ selnotify(XEvent *e)
 		 * "\033[201~" nor smuggle other control codes into the
 		 * application. TAB and line endings are kept.
 		 *
-		 * Each chunk of an incremental transfer is bracketed on its
-		 * own (as before): a bracket spanning several X events would
-		 * stay open if the selection owner never finishes.
+		 * The pieces of an incremental transfer are collected and
+		 * pasted as one when the last has come, see selincrtype():
+		 * no bracket is open while the selection owner is at work,
+		 * or stays open if it never finishes.
 		 */
 		for (repl = dst = data; repl < last; repl++) {
 			if ((*repl < 0x20 && *repl != '\t' && *repl != '\r')
@@ -646,11 +659,24 @@ selnotify(XEvent *e)
 		}
 		len = dst - data;
 
-		if (IS_SET(MODE_BRCKTPASTE) && ofs == 0)
-			ttywrite("\033[200~", 6, 0);
-		ttywrite((char *)data, len, 1);
-		if (IS_SET(MODE_BRCKTPASTE) && rem == 0)
-			ttywrite("\033[201~", 6, 0);
+		if (xsel.incring) {
+			if (xsel.incrlen + len > xsel.incrsiz) {
+				xsel.incrsiz = MAX(2 * xsel.incrsiz,
+						xsel.incrlen + len);
+				xsel.incr = xrealloc(xsel.incr, xsel.incrsiz);
+			}
+			memcpy(xsel.incr + xsel.incrlen, data, len);
+			xsel.incrlen += len;
+			/* no more than that is kept, however much comes */
+			if (xsel.incrlen >= INCR_MAX)
+				selincrtype();
+		} else {
+			if (IS_SET(MODE_BRCKTPASTE) && ofs == 0)
+				ttywrite("\033[200~", 6, 0);
+			ttywrite((char *)data, len, 1);
+			if (IS_SET(MODE_BRCKTPASTE) && rem == 0)
+				ttywrite("\033[201~", 6, 0);
+		}
 		XFree(data);
 		/* number of 32-bit chunks returned */
 		ofs += nitems * format / 32;
@@ -661,6 +687,44 @@ selnotify(XEvent *e)
 	 * next data chunk in the property.
 	 */
 	XDeleteProperty(xw.dpy, xw.win, (int)property);
+}
+
+/*
+ * A selection that arrives in pieces is typed as one paste, when it is
+ * complete: in one pair of brackets, which is never open while st waits
+ * for the selection owner, and not mixed with what is typed meanwhile.
+ * One that does not come to its end is not pasted at all, half a command
+ * can be another command. Only a selection of more than INCR_MAX bytes
+ * is typed in parts, each of them a paste.
+ */
+void
+selincrtype(void)
+{
+	int brckt = IS_SET(MODE_BRCKTPASTE);
+
+	if (xsel.incrlen > 0) {
+		if (brckt)
+			ttywrite("\033[200~", 6, 0);
+		ttywrite(xsel.incr, xsel.incrlen, 1);
+		if (brckt)
+			ttywrite("\033[201~", 6, 0);
+	}
+	xsel.incrlen = 0;
+}
+
+/* the transfer in pieces is over, or given up for another paste */
+void
+selincrend(void)
+{
+	if (xw.attrs.event_mask & PropertyChangeMask) {
+		MODBIT(xw.attrs.event_mask, 0, PropertyChangeMask);
+		XChangeWindowAttributes(xw.dpy, xw.win, CWEventMask,
+				&xw.attrs);
+	}
+	free(xsel.incr);
+	xsel.incr = NULL;
+	xsel.incrlen = xsel.incrsiz = 0;
+	xsel.incring = 0;
 }
 
 void
