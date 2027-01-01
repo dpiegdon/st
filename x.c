@@ -155,6 +155,8 @@ typedef struct {
 static inline ushort sixd_to_16bit(int);
 static int xmakeglyphfontspecs(XftGlyphFontSpec *, const Glyph *, int, int, int);
 static void xdrawglyphfontspecs(const XftGlyphFontSpec *, Glyph, int, int, int);
+static Picture xcolorsource(const XRenderColor *);
+static void xdrawspecs(const XftGlyphFontSpec *, int, const Color *);
 static void xdrawglyph(Glyph, int, int);
 static void xclear(int, int, int, int);
 static int xgeommasktogravity(int);
@@ -1661,6 +1663,43 @@ again:
 	return numspecs;
 }
 
+/*
+ * The source to draw text of a color with. Xft does the same, but remembers
+ * only 16 colors: with more on the screen, as 24 bit color easily has, each
+ * change of color is an extra drawing request.
+ */
+static Picture
+xcolorsource(const XRenderColor *c)
+{
+	static struct {
+		Picture pict;
+		XRenderColor color;
+	} cache[1024], *e;
+	uint32_t h;
+
+	h = (c->red >> 8) << 16 | (c->green >> 8) << 8 | c->blue >> 8;
+	e = &cache[h * 2654435761u >> 22];
+	if (e->pict && !memcmp(&e->color, c, sizeof(*c)))
+		return e->pict;
+	if (e->pict)
+		XRenderFreePicture(xw.dpy, e->pict);
+	e->color = *c;
+	return e->pict = XRenderCreateSolidFill(xw.dpy, c);
+}
+
+/* XftDrawGlyphFontSpec() with the colors of xcolorsource() */
+static void
+xdrawspecs(const XftGlyphFontSpec *specs, int len, const Color *fg)
+{
+	Picture dst = XftDrawPicture(xw.draw);
+
+	if (dst)
+		XftGlyphFontSpecRender(xw.dpy, PictOpOver,
+				xcolorsource(&fg->color), dst, 0, 0, specs, len);
+	else /* no RENDER extension */
+		XftDrawGlyphFontSpec(xw.draw, fg, specs, len);
+}
+
 void
 xdrawglyphfontspecs(const XftGlyphFontSpec *specs, Glyph base, int len, int x, int y)
 {
@@ -1779,7 +1818,7 @@ xdrawglyphfontspecs(const XftGlyphFontSpec *specs, Glyph base, int len, int x, i
 	XftDrawSetClipRectangles(xw.draw, winx, winy, &r, 1);
 
 	/* Render the glyphs. */
-	XftDrawGlyphFontSpec(xw.draw, fg, specs, len);
+	xdrawspecs(specs, len, fg);
 
 	/* Render underline and strikethrough. */
 	if (base.mode & ATTR_UNDERLINE) {

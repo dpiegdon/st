@@ -100,6 +100,27 @@ TEST(x_24bit_colors_reach_the_screen)
 	CHECK_INT(nxerror, 0);
 }
 
+TEST(x_more_text_colors_than_are_remembered)
+{
+	char buf[64];
+	int i, c, round;
+
+	/* twice: the second time some are remembered, others replaced */
+	for (round = 0; round < 2; round++) {
+		for (i = 0; i < 3000; i++) {
+			c = (i * 7919 + 77) & 0xffffff;
+			snprintf(buf, sizeof(buf), "\033[H\033[38;2;%d;%d;%dm█",
+					c >> 16, c >> 8 & 255, c & 255);
+			test_feed(buf);
+			test_draw();
+			if (pixel(0, 0, win.cw / 2, win.ch / 2) != (unsigned)c)
+				break;
+		}
+		CHECK_INT(i, 3000);
+	}
+	CHECK_INT(nxerror, 0);
+}
+
 TEST(x_palette_colors_reach_the_screen)
 {
 	clear();
