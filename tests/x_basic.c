@@ -149,7 +149,8 @@ useblocks(int use)
 
 /*
  * Block elements are drawn as rectangles where the glyph of the font is
- * made of them: every pixel has to be what the font would have drawn.
+ * made of them: every pixel has to be what the font would have drawn, but
+ * near the edges of the cell, where gaps are closed.
  */
 TEST(x_block_elements_look_as_in_the_font)
 {
@@ -177,8 +178,11 @@ TEST(x_block_elements_look_as_in_the_font)
 				img[k] = rowimage(0);
 			}
 			for (y = 0; y < win.ch; y++) {
+				if (!BETWEEN(y, win.ch / 4, win.ch - 1 - win.ch / 4))
+					continue;
 				for (x = 0; x < 12 * win.cw; x++)
-					bad += ((XGetPixel(img[0], x, y) ^
+					bad += BETWEEN(x % win.cw, win.cw / 4,
+						win.cw - 1 - win.cw / 4) && ((XGetPixel(img[0], x, y) ^
 						XGetPixel(img[1], x, y)) &
 						0xffffff) != 0;
 			}
@@ -192,6 +196,51 @@ TEST(x_block_elements_look_as_in_the_font)
 	CHECK_INT(nxerror, 0);
 	if (!asrects)
 		SKIP("no block element of this font is made of rectangles");
+}
+
+/* pictures made of block elements have no lines between the cells */
+TEST(x_block_elements_reach_the_edges)
+{
+	const ulong fg = 0xfab428, bg = 0x141478;
+	int size, x, y, bad = 0;
+	double fs = usedfontsize;
+
+	for (size = 9; size <= 24; size++) {
+		zoomabs(&((Arg){ .f = size }));
+		clear();
+		/* alone, and with others of the same color */
+		test_feed("\033[H\033[38;2;250;180;40;48;2;20;20;120m"
+				"▀▄█▌▐▀▀██▛▟\033[H\033[2B▀\033[0m");
+		test_draw();
+		for (x = 0; x < win.cw; x++) {
+			bad += pixel(0, 0, x, 0) != fg;
+			bad += pixel(0, 0, x, win.ch - 1) != bg;
+			bad += pixel(0, 2, x, 0) != fg;
+			bad += pixel(1, 0, x, 0) != bg;
+			bad += pixel(1, 0, x, win.ch - 1) != fg;
+			bad += pixel(5, 0, x, 0) != fg;
+			bad += pixel(6, 0, x, 0) != fg;
+			bad += pixel(9, 0, x, 0) != fg;
+			bad += pixel(10, 0, x, win.ch - 1) != fg;
+			for (y = 0; y < win.ch; y++) {
+				bad += pixel(2, 0, x, y) != fg;
+				bad += pixel(7, 0, x, y) != fg;
+			}
+		}
+		for (y = 0; y < win.ch; y++) {
+			bad += pixel(3, 0, 0, y) != fg;
+			bad += pixel(3, 0, win.cw - 1, y) != bg;
+			bad += pixel(4, 0, 0, y) != bg;
+			bad += pixel(4, 0, win.cw - 1, y) != fg;
+		}
+		if (bad) {
+			printf("# font size %d\n", size);
+			break;
+		}
+	}
+	zoomabs(&((Arg){ .f = fs }));
+	CHECK_INT(bad, 0);
+	CHECK_INT(nxerror, 0);
 }
 
 TEST(x_palette_colors_reach_the_screen)

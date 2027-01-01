@@ -155,17 +155,19 @@ typedef struct {
 /*
  * Block elements (U+2580 to U+259F) as the font draws them, taken apart into
  * rectangles of one coverage each: many of them in many colors are much
- * faster to draw that way than as text.
+ * faster to draw that way than as text. Fonts often leave a gap to the edge
+ * of the cell, which shows as lines in pictures made of them: it is closed.
  */
+#define ISBLOCK(u) BETWEEN(u, 0x2580, 0x259f)
+
 typedef struct {
 	XftFont *font;          /* NULL: not looked at yet */
 	FT_UInt glyph;
 	int n;                  /* rectangles, -1: cannot be drawn with them */
-	int alone;              /* reaches into the cells next to it */
 	struct {
 		XRectangle r;
 		uchar cover;
-	} part[6];
+	} part[12];
 } Block;
 
 static Block blocks[32][4];     /* by rune, and bold and italic */
@@ -175,7 +177,8 @@ static int xmakeglyphfontspecs(XftGlyphFontSpec *, const Glyph *, int, int, int)
 static void xdrawglyphfontspecs(const XftGlyphFontSpec *, Glyph, int, int, int);
 static Picture xcolorsource(const XRenderColor *);
 static void xdrawspecs(const XftGlyphFontSpec *, int, const Color *);
-static void xloadblock(Block *, const XftGlyphFontSpec *, int, int);
+static void xsnapblock(uchar *, int, int, Rune);
+static void xloadblock(Block *, const XftGlyphFontSpec *, Rune, int, int);
 static ushort xblend(ushort, ushort, int);
 static int xdrawblocks(const XftGlyphFontSpec *, Glyph, int, const Color *, const Color *, int, int);
 static void xdrawglyph(Glyph, int, int);
@@ -1723,13 +1726,50 @@ xdrawspecs(const XftGlyphFontSpec *specs, int len, const Color *fg)
 		XftDrawGlyphFontSpec(xw.draw, fg, specs, len);
 }
 
+/* Make the shape reach the edges of the cell that it is meant to touch. */
+static void
+xsnapblock(uchar *cov, int w, int h, Rune u)
+{
+	enum { T = 1, B = 2, L = 4, R = 8, A = 15 };
+	static const uchar edges[32] = {
+		T|L|R, B|L|R, B|L|R, B|L|R, B|L|R, B|L|R, B|L|R, B|L|R,
+		A, T|B|L, T|B|L, T|B|L, T|B|L, T|B|L, T|B|L, T|B|L,
+		T|B|R, 0, 0, 0, T|L|R, T|B|R, B|L, B|R,
+		T|L, A, A, A, A, T|R, A, A
+	};
+	int e = edges[u - 0x2580], side, i, k, n, m, full, from, to;
+
+	for (side = T; side <= R; side <<= 1) {
+		if (!(e & side))
+			continue;
+		n = side & (T|B) ? h : w;
+		m = side & (T|B) ? w : h;
+#define COV(i, k) cov[side & (T|B) ? (i) * w + (k) : (k) * w + (i)]
+		/* the first line from the edge that is not a soft one */
+		for (i = 0, full = 0; i <= n / 4 && !full; i++) {
+			from = side & (T|L) ? i : n - 1 - i;
+			for (k = 0; k < m; k++)
+				full |= COV(from, k) == 255;
+		}
+		if (!full)
+			continue;
+		for (i -= 2; i >= 0; i--) {
+			to = side & (T|L) ? i : n - 1 - i;
+			for (k = 0; k < m; k++)
+				COV(to, k) = COV(from, k);
+		}
+#undef COV
+	}
+}
+
 /* Draw the glyph once, where nobody sees it, and look at the pixels. */
 static void
-xloadblock(Block *b, const XftGlyphFontSpec *spec, int dx, int dy)
+xloadblock(Block *b, const XftGlyphFontSpec *spec, Rune u, int dx, int dy)
 {
 	XRenderColor black = { 0, 0, 0, 0xffff }, white = { 0xffff, 0xffff, 0xffff, 0xffff };
-	int w = win.cw, h = win.ch, x, y, x0, y0, same;
-	ulong p, *row, *prev;
+	int w = win.cw, h = win.ch, x, y, x0, y0;
+	uchar *cov, *row;
+	ulong p;
 	Color fg, bg;
 	Pixmap pm;
 	XftDraw *draw;
@@ -1738,51 +1778,44 @@ xloadblock(Block *b, const XftGlyphFontSpec *spec, int dx, int dy)
 	b->font = spec->font;
 	b->glyph = spec->glyph;
 	b->n = -1;
-	b->alone = 0;
 	if (xw.vis->red_mask != 0xff0000 || xw.vis->green_mask != 0xff00 ||
 			xw.vis->blue_mask != 0xff)
 		return;
 
-	/* with a cell on either side */
-	pm = XCreatePixmap(xw.dpy, xw.win, 3 * w, h,
-			DefaultDepth(xw.dpy, xw.scr));
+	pm = XCreatePixmap(xw.dpy, xw.win, w, h, DefaultDepth(xw.dpy, xw.scr));
 	draw = XftDrawCreate(xw.dpy, pm, xw.vis, xw.cmap);
 	XftColorAllocValue(xw.dpy, xw.vis, xw.cmap, &white, &fg);
 	XftColorAllocValue(xw.dpy, xw.vis, xw.cmap, &black, &bg);
-	XftDrawRect(draw, &bg, 0, 0, 3 * w, h);
-	XftDrawGlyphs(draw, &fg, spec->font, w + dx, dy, &spec->glyph, 1);
-	img = XGetImage(xw.dpy, pm, 0, 0, 3 * w, h, AllPlanes, ZPixmap);
+	XftDrawRect(draw, &bg, 0, 0, w, h);
+	XftDrawGlyphs(draw, &fg, spec->font, dx, dy, &spec->glyph, 1);
+	img = XGetImage(xw.dpy, pm, 0, 0, w, h, AllPlanes, ZPixmap);
 	XftDrawDestroy(draw);
 	XFreePixmap(xw.dpy, pm);
 	if (!img)
 		return;
 
-	row = xmalloc(2 * w * sizeof(*row));
-	prev = row + w;
+	cov = xmalloc(w * h);
+	for (y = 0; y < h; y++) {
+		for (x = 0; x < w; x++) {
+			/* the mean, for subpixel rendering */
+			p = XGetPixel(img, x, y);
+			cov[y * w + x] = ((p >> 16 & 0xff) + (p >> 8 & 0xff) +
+					(p & 0xff)) / 3;
+		}
+	}
+	XDestroyImage(img);
+	xsnapblock(cov, w, h, u);
+
 	b->n = 0;
-	for (y = y0 = 0; y <= h && b->n >= 0; y++) {
-		for (x = 0, same = y > 0 && y < h; y < h && x < 3 * w; x++) {
-			p = XGetPixel(img, x, y) & 0xffffff;
-			if (!BETWEEN(x, w, 2 * w - 1)) {
-				b->alone |= p != 0;
-				continue;
-			}
-			/* with subpixel rendering it is not only coverage */
-			if (p != (p & 0xff) * 0x010101)
-				b->n = -1;
-			row[x - w] = p & 0xff;
-			same &= p == (prev[x - w] & 0xff) * 0x010101;
-		}
-		if (y == 0 || same) {
-			if (y == 0)
-				memcpy(prev, row, w * sizeof(*row));
-			continue;
-		}
-		/* the rows from y0 to here are the same */
-		for (x = x0 = 0; x < w && b->n >= 0; x0 = x) {
-			while (x < w && prev[x] == prev[x0])
-				x++;
-			if (!prev[x0])
+	for (y0 = 0; y0 < h && b->n >= 0; y0 = y) {
+		/* rows that are the same */
+		row = cov + y0 * w;
+		for (y = y0 + 1; y < h && !memcmp(row, cov + y * w, w); y++)
+			;
+		for (x0 = 0; x0 < w; x0 = x) {
+			for (x = x0 + 1; x < w && row[x] == row[x0]; x++)
+				;
+			if (!row[x0])
 				continue;
 			if (b->n == LEN(b->part)) {
 				b->n = -1;
@@ -1792,13 +1825,10 @@ xloadblock(Block *b, const XftGlyphFontSpec *spec, int dx, int dy)
 			b->part[b->n].r.y = y0;
 			b->part[b->n].r.width = x - x0;
 			b->part[b->n].r.height = y - y0;
-			b->part[b->n++].cover = prev[x0];
+			b->part[b->n++].cover = row[x0];
 		}
-		memcpy(prev, row, w * sizeof(*row));
-		y0 = y;
 	}
-	free(row);
-	XDestroyImage(img);
+	free(cov);
 }
 
 /* what text of a coverage makes of a background, as the X server rounds it */
@@ -1820,7 +1850,7 @@ xdrawblocks(const XftGlyphFontSpec *specs, Glyph base, int len, const Color *fg,
 	Block *b;
 	int i, k;
 
-	if (!BETWEEN(base.u, 0x2580, 0x259f) || base.mode & ATTR_WIDE ||
+	if (!ISBLOCK(base.u) || base.mode & ATTR_WIDE ||
 			fg->color.alpha != 0xffff || bg->color.alpha != 0xffff)
 		return 0;
 	for (i = 1; i < len; i++) {
@@ -1833,8 +1863,8 @@ xdrawblocks(const XftGlyphFontSpec *specs, Glyph base, int len, const Color *fg,
 	b = &blocks[base.u - 0x2580][!!(base.mode & ATTR_BOLD) +
 		2 * !!(base.mode & ATTR_ITALIC)];
 	if (b->font != specs[0].font || b->glyph != specs[0].glyph)
-		xloadblock(b, specs, specs[0].x - winx, specs[0].y - winy);
-	if (b->n < 0 || (b->alone && len > 1))
+		xloadblock(b, specs, base.u, specs[0].x - winx, specs[0].y - winy);
+	if (b->n < 0)
 		return 0;
 
 	for (k = 0; k < b->n; k++) {
@@ -2190,7 +2220,9 @@ xdrawline(Line line, int x1, int y1, int x2)
 			continue;
 		if (selected(x, y1))
 			new.mode ^= ATTR_REVERSE;
-		if (i > 0 && ATTRCMP(base, new)) {
+		/* a block element is drawn with its like only */
+		if (i > 0 && (ATTRCMP(base, new) || (base.u != new.u &&
+				(ISBLOCK(base.u) || ISBLOCK(new.u))))) {
 			xdrawglyphfontspecs(specs, base, i, ox, y1);
 			specs += i;
 			numspecs -= i;
