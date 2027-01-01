@@ -152,11 +152,32 @@ typedef struct {
 	GC gc;
 } DC;
 
+/*
+ * Block elements (U+2580 to U+259F) as the font draws them, taken apart into
+ * rectangles of one coverage each: many of them in many colors are much
+ * faster to draw that way than as text.
+ */
+typedef struct {
+	XftFont *font;          /* NULL: not looked at yet */
+	FT_UInt glyph;
+	int n;                  /* rectangles, -1: cannot be drawn with them */
+	int alone;              /* reaches into the cells next to it */
+	struct {
+		XRectangle r;
+		uchar cover;
+	} part[6];
+} Block;
+
+static Block blocks[32][4];     /* by rune, and bold and italic */
+
 static inline ushort sixd_to_16bit(int);
 static int xmakeglyphfontspecs(XftGlyphFontSpec *, const Glyph *, int, int, int);
 static void xdrawglyphfontspecs(const XftGlyphFontSpec *, Glyph, int, int, int);
 static Picture xcolorsource(const XRenderColor *);
 static void xdrawspecs(const XftGlyphFontSpec *, int, const Color *);
+static void xloadblock(Block *, const XftGlyphFontSpec *, int, int);
+static ushort xblend(ushort, ushort, int);
+static int xdrawblocks(const XftGlyphFontSpec *, Glyph, int, const Color *, const Color *, int, int);
 static void xdrawglyph(Glyph, int, int);
 static void xclear(int, int, int, int);
 static int xgeommasktogravity(int);
@@ -1195,6 +1216,8 @@ xunloadfonts(void)
 	if (ccachelen)
 		memset(ccache, 0, ccachelen * sizeof(Clustercache));
 
+	memset(blocks, 0, sizeof(blocks));
+
 	xunloadfont(&dc.font);
 	xunloadfont(&dc.bfont);
 	xunloadfont(&dc.ifont);
@@ -1700,6 +1723,134 @@ xdrawspecs(const XftGlyphFontSpec *specs, int len, const Color *fg)
 		XftDrawGlyphFontSpec(xw.draw, fg, specs, len);
 }
 
+/* Draw the glyph once, where nobody sees it, and look at the pixels. */
+static void
+xloadblock(Block *b, const XftGlyphFontSpec *spec, int dx, int dy)
+{
+	XRenderColor black = { 0, 0, 0, 0xffff }, white = { 0xffff, 0xffff, 0xffff, 0xffff };
+	int w = win.cw, h = win.ch, x, y, x0, y0, same;
+	ulong p, *row, *prev;
+	Color fg, bg;
+	Pixmap pm;
+	XftDraw *draw;
+	XImage *img;
+
+	b->font = spec->font;
+	b->glyph = spec->glyph;
+	b->n = -1;
+	b->alone = 0;
+	if (xw.vis->red_mask != 0xff0000 || xw.vis->green_mask != 0xff00 ||
+			xw.vis->blue_mask != 0xff)
+		return;
+
+	/* with a cell on either side */
+	pm = XCreatePixmap(xw.dpy, xw.win, 3 * w, h,
+			DefaultDepth(xw.dpy, xw.scr));
+	draw = XftDrawCreate(xw.dpy, pm, xw.vis, xw.cmap);
+	XftColorAllocValue(xw.dpy, xw.vis, xw.cmap, &white, &fg);
+	XftColorAllocValue(xw.dpy, xw.vis, xw.cmap, &black, &bg);
+	XftDrawRect(draw, &bg, 0, 0, 3 * w, h);
+	XftDrawGlyphs(draw, &fg, spec->font, w + dx, dy, &spec->glyph, 1);
+	img = XGetImage(xw.dpy, pm, 0, 0, 3 * w, h, AllPlanes, ZPixmap);
+	XftDrawDestroy(draw);
+	XFreePixmap(xw.dpy, pm);
+	if (!img)
+		return;
+
+	row = xmalloc(2 * w * sizeof(*row));
+	prev = row + w;
+	b->n = 0;
+	for (y = y0 = 0; y <= h && b->n >= 0; y++) {
+		for (x = 0, same = y > 0 && y < h; y < h && x < 3 * w; x++) {
+			p = XGetPixel(img, x, y) & 0xffffff;
+			if (!BETWEEN(x, w, 2 * w - 1)) {
+				b->alone |= p != 0;
+				continue;
+			}
+			/* with subpixel rendering it is not only coverage */
+			if (p != (p & 0xff) * 0x010101)
+				b->n = -1;
+			row[x - w] = p & 0xff;
+			same &= p == (prev[x - w] & 0xff) * 0x010101;
+		}
+		if (y == 0 || same) {
+			if (y == 0)
+				memcpy(prev, row, w * sizeof(*row));
+			continue;
+		}
+		/* the rows from y0 to here are the same */
+		for (x = x0 = 0; x < w && b->n >= 0; x0 = x) {
+			while (x < w && prev[x] == prev[x0])
+				x++;
+			if (!prev[x0])
+				continue;
+			if (b->n == LEN(b->part)) {
+				b->n = -1;
+				break;
+			}
+			b->part[b->n].r.x = x0;
+			b->part[b->n].r.y = y0;
+			b->part[b->n].r.width = x - x0;
+			b->part[b->n].r.height = y - y0;
+			b->part[b->n++].cover = prev[x0];
+		}
+		memcpy(prev, row, w * sizeof(*row));
+		y0 = y;
+	}
+	free(row);
+	XDestroyImage(img);
+}
+
+/* what text of a coverage makes of a background, as the X server rounds it */
+static ushort
+xblend(ushort fg, ushort bg, int cover)
+{
+	int f = (fg >> 8) * cover + 128, b = (bg >> 8) * (255 - cover) + 128;
+
+	return (((f + (f >> 8)) >> 8) + ((b + (b >> 8)) >> 8)) * 0x101;
+}
+
+/* Draw a run of the same block element, if it is one that can be. */
+static int
+xdrawblocks(const XftGlyphFontSpec *specs, Glyph base, int len, const Color *fg,
+            const Color *bg, int winx, int winy)
+{
+	XRenderColor c = { .alpha = 0xffff };
+	Picture dst;
+	Block *b;
+	int i, k;
+
+	if (!BETWEEN(base.u, 0x2580, 0x259f) || base.mode & ATTR_WIDE ||
+			fg->color.alpha != 0xffff || bg->color.alpha != 0xffff)
+		return 0;
+	for (i = 1; i < len; i++) {
+		if (specs[i].glyph != specs[0].glyph ||
+				specs[i].font != specs[0].font)
+			return 0;
+	}
+	if (!(dst = XftDrawPicture(xw.draw)))
+		return 0;
+	b = &blocks[base.u - 0x2580][!!(base.mode & ATTR_BOLD) +
+		2 * !!(base.mode & ATTR_ITALIC)];
+	if (b->font != specs[0].font || b->glyph != specs[0].glyph)
+		xloadblock(b, specs, specs[0].x - winx, specs[0].y - winy);
+	if (b->n < 0 || (b->alone && len > 1))
+		return 0;
+
+	for (k = 0; k < b->n; k++) {
+		c.red = xblend(fg->color.red, bg->color.red, b->part[k].cover);
+		c.green = xblend(fg->color.green, bg->color.green, b->part[k].cover);
+		c.blue = xblend(fg->color.blue, bg->color.blue, b->part[k].cover);
+		for (i = 0; i < len; i++) {
+			XRenderFillRectangle(xw.dpy, PictOpSrc, dst, &c,
+					winx + i * win.cw + b->part[k].r.x,
+					winy + b->part[k].r.y,
+					b->part[k].r.width, b->part[k].r.height);
+		}
+	}
+	return 1;
+}
+
 void
 xdrawglyphfontspecs(const XftGlyphFontSpec *specs, Glyph base, int len, int x, int y)
 {
@@ -1810,15 +1961,20 @@ xdrawglyphfontspecs(const XftGlyphFontSpec *specs, Glyph base, int len, int x, i
 	/* Clean up the region we want to draw to. */
 	XftDrawRect(xw.draw, bg, winx, winy, width, win.ch);
 
-	/* Set the clip region because Xft is sometimes dirty. */
-	r.x = 0;
-	r.y = 0;
-	r.height = win.ch;
-	r.width = width;
-	XftDrawSetClipRectangles(xw.draw, winx, winy, &r, 1);
+	if (!xdrawblocks(specs, base, len, fg, bg, winx, winy)) {
+		/* Set the clip region because Xft is sometimes dirty. */
+		r.x = 0;
+		r.y = 0;
+		r.height = win.ch;
+		r.width = width;
+		XftDrawSetClipRectangles(xw.draw, winx, winy, &r, 1);
 
-	/* Render the glyphs. */
-	xdrawspecs(specs, len, fg);
+		/* Render the glyphs. */
+		xdrawspecs(specs, len, fg);
+
+		/* Reset clip to none. */
+		XftDrawSetClip(xw.draw, 0);
+	}
 
 	/* Render underline and strikethrough. */
 	if (base.mode & ATTR_UNDERLINE) {
@@ -1830,9 +1986,6 @@ xdrawglyphfontspecs(const XftGlyphFontSpec *specs, Glyph base, int len, int x, i
 		XftDrawRect(xw.draw, fg, winx, winy + 2 * dc.font.ascent * chscale / 3,
 				width, 1);
 	}
-
-	/* Reset clip to none. */
-	XftDrawSetClip(xw.draw, 0);
 }
 
 void

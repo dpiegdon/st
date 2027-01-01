@@ -121,6 +121,79 @@ TEST(x_more_text_colors_than_are_remembered)
 	CHECK_INT(nxerror, 0);
 }
 
+/* a row of the window, text included */
+static XImage *
+rowimage(int row)
+{
+	return XGetImage(xw.dpy, xw.buf, borderpx, borderpx + row * win.ch,
+			12 * win.cw, win.ch, AllPlanes, ZPixmap);
+}
+
+/* look at the glyphs anew, or have the font draw them */
+static void
+useblocks(int use)
+{
+	static Block seen[LEN(blocks)][LEN(blocks[0])];
+	int i, k;
+
+	if (use) {
+		memcpy(blocks, seen, sizeof(blocks));
+		return;
+	}
+	memcpy(seen, blocks, sizeof(blocks));
+	for (i = 0; i < LEN(blocks); i++) {
+		for (k = 0; k < LEN(blocks[0]); k++)
+			blocks[i][k].n = -1;
+	}
+}
+
+/*
+ * Block elements are drawn as rectangles where the glyph of the font is
+ * made of them: every pixel has to be what the font would have drawn.
+ */
+TEST(x_block_elements_look_as_in_the_font)
+{
+	static const char *const styles[] = { "", "1;", "3;", "1;3;", "2;", "7;", "4;" };
+	char buf[256], ch[8];
+	XImage *img[2];
+	int u, i, k, x, y, bad = 0, asrects = 0;
+
+	for (u = 0x2580; u <= 0x259f; u++) {
+		ch[utf8encode(u, ch)] = '\0';
+		for (i = 0; i < 60; i++) {
+			/* alone, next to another color, and a run of them */
+			snprintf(buf, sizeof(buf), "\033[H\033[0m\033[%s38;2;%d;%d;%d;"
+					"48;2;%d;%d;%dm%s\033[38;2;9;%d;7m%s%s%s%s",
+					styles[i % LEN(styles)], i * 37 % 256,
+					i * 91 % 256, i * 53 % 256, i * 11 % 256,
+					i * 29 % 256, i * 71 % 256, ch, i * 4,
+					ch, ch, ch, "x");
+			for (k = 0; k < 2; k++) {
+				useblocks(!k);
+				test_feed("\033[H\033[0m            ");
+				test_draw();
+				test_feed(buf);
+				test_draw();
+				img[k] = rowimage(0);
+			}
+			for (y = 0; y < win.ch; y++) {
+				for (x = 0; x < 12 * win.cw; x++)
+					bad += ((XGetPixel(img[0], x, y) ^
+						XGetPixel(img[1], x, y)) &
+						0xffffff) != 0;
+			}
+			XDestroyImage(img[0]);
+			XDestroyImage(img[1]);
+		}
+		useblocks(1);
+		asrects += blocks[u - 0x2580][0].font && blocks[u - 0x2580][0].n > 0;
+	}
+	CHECK_INT(bad, 0);
+	CHECK_INT(nxerror, 0);
+	if (!asrects)
+		SKIP("no block element of this font is made of rectangles");
+}
+
 TEST(x_palette_colors_reach_the_screen)
 {
 	clear();
